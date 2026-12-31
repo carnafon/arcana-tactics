@@ -1,0 +1,104 @@
+"""
+Arcana Tactics - AI Background Removal (rembg) + Depth/Normal Map Generator
+Produces pixel-perfect RGBA cutouts (zero halos!) and PBR tangent-space normal maps
+for all Nano Banana portraits inside client/public/portraits/.
+"""
+import os
+import sys
+
+DEPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".pydeps")
+if DEPS not in sys.path:
+    sys.path.insert(0, DEPS)
+
+import numpy as np
+from PIL import Image
+from rembg import remove, new_session
+from scipy.ndimage import gaussian_filter
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
+PORTRAITS_DIR = os.path.join(PROJECT_ROOT, "client", "public", "portraits")
+TEX_DIR = os.path.join(SCRIPT_DIR, "textures")
+os.makedirs(TEX_DIR, exist_ok=True)
+
+NANO_IDS = [
+    "halberdier",
+    "skeleton",
+    "centaur",
+    "imp",
+    "griffin",
+    "elf",
+    "cerberus",
+    "crusader",
+    "vampire",
+    "lich",
+    "emerald_dragon",
+    "angel",
+    "archdevil",
+]
+
+
+def build_normal_and_height(rgba_arr, norm_path, height_path):
+    rgb = rgba_arr[:, :, :3].astype(np.float32) / 255.0
+    alpha = rgba_arr[:, :, 3].astype(np.float32) / 255.0
+    luma = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+
+    # Smooth rounded silhouette dome + crisp surface relief detail
+    dome_wide = gaussian_filter(alpha, sigma=14.0)
+    dome_mid = gaussian_filter(alpha, sigma=4.5)
+    detail = gaussian_filter(luma, sigma=0.8) * alpha
+    height = np.clip(dome_wide * 0.42 + dome_mid * 0.26 + detail * 0.32, 0.0, 1.0)
+
+    # Save height map (grayscale 8-bit) for Blender 3D relief displacement
+    Image.fromarray((height * 255).astype(np.uint8), mode="L").save(height_path)
+
+    # Sobel tangent-space Normal Map (OpenGL +Y up convention for glTF/Three.js!)
+    p = np.pad(height, 1, mode="edge")
+    gx = (p[:-2, 2:] + 2 * p[1:-1, 2:] + p[2:, 2:]) - (p[:-2, :-2] + 2 * p[1:-1, :-2] + p[2:, :-2])
+    gy = (p[2:, :-2] + 2 * p[2:, 1:-1] + p[2:, 2:]) - (p[:-2, :-2] + 2 * p[:-2, 1:-1] + p[:-2, 2:])
+    strength = 4.5
+    nx = -gx * strength
+    ny = gy * strength  # OpenGL tangent-space +Y up
+    nz = np.ones_like(nx)
+    nlen = np.sqrt(nx * nx + ny * ny + nz * nz) + 1e-6
+    n_rgb = np.dstack([
+        (nx / nlen) * 0.5 + 0.5,
+        (ny / nlen) * 0.5 + 0.5,
+        (nz / nlen) * 0.5 + 0.5,
+    ])
+    Image.fromarray((np.clip(n_rgb, 0, 1) * 255).astype(np.uint8), mode="RGB").save(norm_path)
+
+
+def main():
+    print("Loading rembg session (u2net)...", flush=True)
+    session = new_session("u2net")
+    for cid in NANO_IDS:
+        src = os.path.join(PORTRAITS_DIR, f"{cid}.png")
+        if not os.path.exists(src):
+            print(f"SKIP: {cid}", flush=True)
+            continue
+        im = Image.open(src).convert("RGBA")
+        # Keep max 512px for crisp + fast mobile GLBs
+        im.thumbnail((512, 512), Image.Resampling.LANCZOS)
+        cut = remove(im, session=session, post_process_mask=True)
+        arr = np.array(cut, dtype=np.uint8)
+        # Slightly boost hero color contrast so miniatures pop against dark stone
+        rgb_f = arr[:, :, :3].astype(np.float32) / 255.0
+        rgb_f = np.clip(np.power(rgb_f, 0.95) * 1.05, 0.0, 1.0)
+        arr[:, :, :3] = (rgb_f * 255).astype(np.uint8)
+        # Clean stray low-alpha edge dust
+        alpha = arr[:, :, 3]
+        alpha[alpha < 20] = 0
+        arr[:, :, 3] = alpha
+
+        cut_path = os.path.join(TEX_DIR, f"cut_{cid}.png")
+        norm_path = os.path.join(TEX_DIR, f"norm_{cid}.png")
+        height_path = os.path.join(TEX_DIR, f"height_{cid}.png")
+        Image.fromarray(arr, mode="RGBA").save(cut_path)
+        build_normal_and_height(arr, norm_path, height_path)
+        print(f"MATTED_OK: {cid} ({arr.shape[1]}x{arr.shape[0]})", flush=True)
+    print("ALL_CUTOUTS_DONE", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -335,6 +335,25 @@ export const BattleBoard3D: React.FC<Props> = ({
       fireLights.push(pt);
     }
 
+    // Drifting ambient torch embers for cinematic medieval atmosphere
+    const emberCount = 48;
+    const emberPositions = new Float32Array(emberCount * 3);
+    const emberSpeeds = new Float32Array(emberCount);
+    for (let i = 0; i < emberCount; i++) {
+      const [bx, bz] = brazierPos[i % brazierPos.length];
+      emberPositions[i * 3] = bx + (Math.random() - 0.5) * 0.9;
+      emberPositions[i * 3 + 1] = 1.1 + Math.random() * 2.8;
+      emberPositions[i * 3 + 2] = bz + (Math.random() - 0.5) * 0.9;
+      emberSpeeds[i] = 0.008 + Math.random() * 0.012;
+    }
+    const emberGeo = new THREE.BufferGeometry();
+    emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPositions, 3));
+    const emberPoints = new THREE.Points(
+      emberGeo,
+      new THREE.PointsMaterial({ color: 0xffb347, size: 0.09, transparent: true, opacity: 0.78 })
+    );
+    scene.add(emberPoints);
+
     // Medieval Flagstone Battlefield Tiles
     const homeLight = createStoneTexture('#3e4652', 'rgba(130,175,235,0.28)', true);
     const homeDark = createStoneTexture('#2f3742', 'rgba(90,130,190,0.25)', false);
@@ -479,9 +498,27 @@ export const BattleBoard3D: React.FC<Props> = ({
           if (child.isMesh) {
             child.castShadow = true;
             child.receiveShadow = true;
+            const mats = Array.isArray(child.material) ? child.material : [child.material];
+            for (const mat of mats) {
+              if (mat && mat.name && mat.name.startsWith('relief_')) {
+                mat.alphaTest = 0.42;
+                mat.transparent = false;
+                mat.depthWrite = true;
+                mat.side = THREE.DoubleSide;
+                mat.needsUpdate = true;
+              }
+            }
           }
         });
-        clone.rotation.y = team === 'away' ? 0 : Math.PI;
+        clone.rotation.y = 0;
+        clone.traverse((child: any) => {
+          if (child.isMesh) {
+            const mats = Array.isArray(child.material) ? child.material : [child.material];
+            if (mats.some((m: any) => m?.name?.startsWith('relief_'))) {
+              child.rotation.x = -0.18;
+            }
+          }
+        });
         group.add(clone);
       });
 
@@ -749,12 +786,24 @@ export const BattleBoard3D: React.FC<Props> = ({
       animId = requestAnimationFrame(animate);
       const { phase: curPhase, combat: curCombat, selectedUnitId: selId } = stateRef.current;
 
-      // Flickering medieval braziers
+      // Flickering medieval braziers & rising ember sparks
       for (let i = 0; i < fireLights.length; i++) {
         const flick = 2.0 + Math.sin(now * 0.011 + i * 2.1) * 0.35 + Math.cos(now * 0.019 + i) * 0.2;
         fireLights[i].intensity = flick;
         fireMeshes[i].scale.set(1, 0.9 + Math.sin(now * 0.015 + i) * 0.16, 1);
       }
+      const ep = emberGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < emberCount; i++) {
+        let ey = ep.getY(i) + emberSpeeds[i];
+        if (ey > 4.2) {
+          const [bx, bz] = brazierPos[i % brazierPos.length];
+          ep.setXYZ(i, bx + (Math.random() - 0.5) * 0.65, 1.15, bz + (Math.random() - 0.5) * 0.65);
+        } else {
+          ep.setY(i, ey);
+          ep.setX(i, ep.getX(i) + Math.sin(now * 0.002 + i) * 0.002);
+        }
+      }
+      ep.needsUpdate = true;
 
       if (curPhase === 'combat' && curCombat && !stateRef.current.scouting) {
         const key = `${curCombat.homePlayerId}_${curCombat.awayPlayerId}_${curCombat.events.length}`;

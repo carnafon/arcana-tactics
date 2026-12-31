@@ -8,4 +8,6 @@ google.txt
 .DS_Store
 Thumbs.db
 blender_scripts/__pycache__/
+blender_scripts/.pydeps/
+blender_scripts/textures/
 *.blend1
