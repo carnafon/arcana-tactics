@@ -400,9 +400,27 @@ io.on('connection', (socket) => {
 
 // Serve built client static files in production
 const clientDistPath = path.resolve(__dirname, '../../../../client/dist');
-app.use(express.static(clientDistPath));
+app.use(
+  express.static(clientDistPath, {
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      }
+    },
+  })
+);
 app.get('*', (req, res, next) => {
   if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) return next();
+  // Never return index.html for missing static assets (avoids JS MIME type error)
+  if (
+    req.path.startsWith('/assets/') ||
+    req.path.startsWith('/models/') ||
+    req.path.startsWith('/portraits/') ||
+    /\.(js|mjs|css|png|jpg|jpeg|svg|glb|gltf|wasm|json|ico|map)$/i.test(req.path)
+  ) {
+    return res.status(404).send('Not found');
+  }
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   res.sendFile(path.join(clientDistPath, 'index.html'), (err) => {
     if (err) res.status(200).send('Arcana Tactics API running. Build client/dist to serve web UI.');
   });
