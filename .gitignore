@@ -1,0 +1,10 @@
+node_modules/
+dist/
+server/dist/
+client/dist/
+.env
+*.log
+.DS_Store
+Thumbs.db
+blender_scripts/__pycache__/
+*.blend1

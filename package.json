@@ -1,0 +1,19 @@
+{
+  "name": "arcana-tactics",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Arcana Tactics - 8-player fantasy battle chess auto-battler inspired by TFT and Heroes of Might and Magic",
+  "scripts": {
+    "install:all": "npm install --prefix server && npm install --prefix client",
+    "build:client": "npm run build --prefix client",
+    "build:server": "npm run build --prefix server",
+    "build": "npm run build:client && npm run build:server",
+    "start": "npm run start --prefix server",
+    "dev:server": "npm run dev --prefix server",
+    "dev:client": "npm run dev --prefix client",
+    "models:generate": "& \"D:\\Blender\\blender.exe\" --background --python blender_scripts/generate_creatures.py"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

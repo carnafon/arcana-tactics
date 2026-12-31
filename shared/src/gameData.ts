@@ -1,0 +1,413 @@
+import { ClassId, OriginId, TraitDefinition, UnitDefId, UnitDefinition } from './types';
+
+export const BOARD_COLS = 7;
+export const BOARD_ROWS_PER_PLAYER = 4;
+export const BOARD_ROWS_TOTAL = 8;
+export const BENCH_SIZE = 9;
+export const MAX_PLAYERS = 8;
+export const MATCHMAKING_WAIT_SECONDS = 60;
+
+export const LEVEL_XP_REQ: Record<number, number> = {
+  1: 2,
+  2: 2,
+  3: 6,
+  4: 10,
+  5: 20,
+  6: 36,
+  7: 56,
+  8: 80,
+  9: 999,
+};
+
+// Shop cost odds by player level [1g, 2g, 3g, 4g, 5g]
+export const SHOP_ODDS: Record<number, [number, number, number, number, number]> = {
+  1: [1.0, 0.0, 0.0, 0.0, 0.0],
+  2: [1.0, 0.0, 0.0, 0.0, 0.0],
+  3: [0.70, 0.25, 0.05, 0.0, 0.0],
+  4: [0.50, 0.32, 0.15, 0.03, 0.0],
+  5: [0.35, 0.35, 0.22, 0.07, 0.01],
+  6: [0.22, 0.33, 0.28, 0.14, 0.03],
+  7: [0.16, 0.26, 0.32, 0.20, 0.06],
+  8: [0.12, 0.20, 0.28, 0.28, 0.12],
+  9: [0.08, 0.15, 0.25, 0.32, 0.20],
+};
+
+export const POOL_COPIES_BY_COST: Record<number, number> = {
+  1: 22,
+  2: 18,
+  3: 15,
+  4: 12,
+  5: 9,
+};
+
+export const TRAITS: Record<OriginId | ClassId, TraitDefinition> = {
+  castillo: {
+    id: 'castillo',
+    name: 'Castillo',
+    kind: 'origin',
+    color: '#60a5fa',
+    icon: '🏰',
+    description: 'Las tropas del Castillo otorgan escudo al equipo al inicio del combate.',
+    thresholds: [
+      { count: 2, label: '+160 Escudo a aliados' },
+      { count: 4, label: '+380 Escudo y +15 Armadura' },
+    ],
+  },
+  necropolis: {
+    id: 'necropolis',
+    name: 'Necrópolis',
+    kind: 'origin',
+    color: '#a78bfa',
+    icon: '💀',
+    description: 'Los no-muertos roban vida con cada ataque y debilitan a sus enemigos.',
+    thresholds: [
+      { count: 2, label: '+22% Robo de vida' },
+      { count: 4, label: '+45% Robo de vida y +20% DA' },
+    ],
+  },
+  bastion: {
+    id: 'bastion',
+    name: 'Bastión',
+    kind: 'origin',
+    color: '#34d399',
+    icon: '🌿',
+    description: 'Los guardianes silvanos regeneran vida periódicamente durante la batalla.',
+    thresholds: [
+      { count: 2, label: '+45 Vida/s en combate' },
+      { count: 4, label: '+110 Vida/s y +20% Vida máx.' },
+    ],
+  },
+  infierno: {
+    id: 'infierno',
+    name: 'Infierno',
+    kind: 'origin',
+    color: '#f87171',
+    icon: '🔥',
+    description: 'Las hordas demoníacas infligen daño ígneo adicional en cada golpe.',
+    thresholds: [
+      { count: 2, label: '+25% Daño de ataque' },
+      { count: 4, label: '+55% Daño de ataque y +25% VA' },
+    ],
+  },
+  guardian: {
+    id: 'guardian',
+    name: 'Guardián',
+    kind: 'class',
+    color: '#fbbf24',
+    icon: '🛡️',
+    description: 'Los Guardianes son la línea frontal: obtienen armadura y vida máxima extra.',
+    thresholds: [
+      { count: 2, label: '+30 Armadura y +180 Vida' },
+      { count: 4, label: '+70 Armadura y +450 Vida' },
+    ],
+  },
+  asaltante: {
+    id: 'asaltante',
+    name: 'Asaltante',
+    kind: 'class',
+    color: '#fb923c',
+    icon: '⚔️',
+    description: 'Los Asaltantes golpean más rápido y aumentan la velocidad del ataque.',
+    thresholds: [
+      { count: 2, label: '+25% Velocidad de ataque' },
+      { count: 4, label: '+60% Velocidad de ataque' },
+    ],
+  },
+  mistico: {
+    id: 'mistico',
+    name: 'Místico',
+    kind: 'class',
+    color: '#38bdf8',
+    icon: '✨',
+    description: 'Los Místicos generan maná rápidamente y potencian sus conjuros.',
+    thresholds: [
+      { count: 2, label: '+35% Poder de hechizo y +20 Maná inicial' },
+      { count: 4, label: '+85% Poder de hechizo y +45 Maná inicial' },
+    ],
+  },
+  tirador: {
+    id: 'tirador',
+    name: 'Tirador',
+    kind: 'class',
+    color: '#f472b6',
+    icon: '🏹',
+    description: 'Los Tiradores aumentan el daño de sus ataques precisos y su alcance.',
+    thresholds: [
+      { count: 2, label: '+20% Daño crítico y +10% DA' },
+      { count: 4, label: '+45% Daño crítico y +30% DA' },
+    ],
+  },
+};
+
+export const UNITS: Record<UnitDefId, UnitDefinition> = {
+  // === TIER 1 (1g) ===
+  halberdier: {
+    id: 'halberdier',
+    name: 'Alabardero',
+    cost: 1,
+    origin: 'castillo',
+    unitClass: 'guardian',
+    color: '#4e79c7',
+    accentColor: '#e2e8f0',
+    abilityName: 'Muralla de Picas',
+    abilityDesc: 'Obtiene un escudo y devuelve daño al objetivo.',
+    abilityType: 'shield',
+    abilityPower: 180,
+    modelFile: '/models/halberdier.glb',
+    stats: { hp: 640, attack: 48, attackSpeed: 0.72, armor: 30, range: 1, manaMax: 70, startMana: 20 },
+  },
+  skeleton: {
+    id: 'skeleton',
+    name: 'Esqueleto',
+    cost: 1,
+    origin: 'necropolis',
+    unitClass: 'guardian',
+    color: '#cbd5e1',
+    accentColor: '#7c3aed',
+    abilityName: 'Golpe Óseo',
+    abilityDesc: 'Ataca con su espada maldita y se cura ligeramente.',
+    abilityType: 'lifesteal',
+    abilityPower: 140,
+    modelFile: '/models/skeleton.glb',
+    stats: { hp: 580, attack: 52, attackSpeed: 0.75, armor: 24, range: 1, manaMax: 60, startMana: 15 },
+  },
+  centaur: {
+    id: 'centaur',
+    name: 'Centauro',
+    cost: 1,
+    origin: 'bastion',
+    unitClass: 'asaltante',
+    color: '#b45309',
+    accentColor: '#22c55e',
+    abilityName: 'Carga Silvana',
+    abilityDesc: 'Embiste con su lanza infligiendo daño adicional.',
+    abilityType: 'damage',
+    abilityPower: 165,
+    modelFile: '/models/centaur.glb',
+    stats: { hp: 540, attack: 56, attackSpeed: 0.85, armor: 20, range: 1, manaMax: 60, startMana: 20 },
+  },
+  imp: {
+    id: 'imp',
+    name: 'Diablillo',
+    cost: 1,
+    origin: 'infierno',
+    unitClass: 'mistico',
+    color: '#dc2626',
+    accentColor: '#fb923c',
+    abilityName: 'Descarga Ígnea',
+    abilityDesc: 'Lanza una bola de fuego concentrada.',
+    abilityType: 'damage',
+    abilityPower: 190,
+    modelFile: '/models/imp.glb',
+    stats: { hp: 460, attack: 44, attackSpeed: 0.80, armor: 16, range: 3, manaMax: 55, startMana: 20 },
+  },
+
+  // === TIER 2 (2g) ===
+  griffin: {
+    id: 'griffin',
+    name: 'Grifo',
+    cost: 2,
+    origin: 'castillo',
+    unitClass: 'asaltante',
+    color: '#d97706',
+    accentColor: '#93c5fd',
+    abilityName: 'Picado Real',
+    abilityDesc: 'Desgarra a su presa con garras doradas.',
+    abilityType: 'damage',
+    abilityPower: 230,
+    modelFile: '/models/griffin.glb',
+    stats: { hp: 690, attack: 64, attackSpeed: 0.90, armor: 26, range: 1, manaMax: 65, startMana: 20 },
+  },
+  elf: {
+    id: 'elf',
+    name: 'Elfo Arquero',
+    cost: 2,
+    origin: 'bastion',
+    unitClass: 'tirador',
+    color: '#16a34a',
+    accentColor: '#fde047',
+    abilityName: 'Doble Flecha',
+    abilityDesc: 'Dispara dos saetas certeras de gran alcance.',
+    abilityType: 'damage',
+    abilityPower: 245,
+    modelFile: '/models/elf.glb',
+    stats: { hp: 520, attack: 62, attackSpeed: 0.92, armor: 18, range: 4, manaMax: 60, startMana: 20 },
+  },
+  cerberus: {
+    id: 'cerberus',
+    name: 'Cerbero',
+    cost: 2,
+    origin: 'infierno',
+    unitClass: 'asaltante',
+    color: '#7f1d1d',
+    accentColor: '#f59e0b',
+    abilityName: 'Triple Mordida',
+    abilityDesc: 'Muerde con sus tres cabezas en un pequeño cono.',
+    abilityType: 'aoe',
+    abilityPower: 185,
+    modelFile: '/models/cerberus.glb',
+    stats: { hp: 700, attack: 66, attackSpeed: 0.88, armor: 24, range: 1, manaMax: 70, startMana: 25 },
+  },
+  zombie: {
+    id: 'zombie',
+    name: 'Zombi',
+    cost: 2,
+    origin: 'necropolis',
+    unitClass: 'asaltante',
+    color: '#4d7c0f',
+    accentColor: '#6d28d9',
+    abilityName: 'Mordisco Plagado',
+    abilityDesc: 'Inflige daño y aturde brevemente al objetivo.',
+    abilityType: 'stun',
+    abilityPower: 175,
+    modelFile: '/models/zombie.glb',
+    stats: { hp: 780, attack: 55, attackSpeed: 0.72, armor: 30, range: 1, manaMax: 75, startMana: 25 },
+  },
+
+  // === TIER 3 (3g) ===
+  crusader: {
+    id: 'crusader',
+    name: 'Cruzado',
+    cost: 3,
+    origin: 'castillo',
+    unitClass: 'tirador',
+    color: '#e2e8f0',
+    accentColor: '#3b82f6',
+    abilityName: 'Ballesta Sagrada',
+    abilityDesc: 'Dispara un virote bendito que inflige daño masivo.',
+    abilityType: 'smite',
+    abilityPower: 310,
+    modelFile: '/models/crusader.glb',
+    stats: { hp: 720, attack: 74, attackSpeed: 0.85, armor: 28, range: 3, manaMax: 70, startMana: 25 },
+  },
+  vampire: {
+    id: 'vampire',
+    name: 'Vampiro',
+    cost: 3,
+    origin: 'necropolis',
+    unitClass: 'tirador',
+    color: '#4c1d95',
+    accentColor: '#ef4444',
+    abilityName: 'Drenar Esencia',
+    abilityDesc: 'Inflige gran daño y absorbe vida para sanarse.',
+    abilityType: 'lifesteal',
+    abilityPower: 300,
+    modelFile: '/models/vampire.glb',
+    stats: { hp: 760, attack: 76, attackSpeed: 0.90, armor: 26, range: 2, manaMax: 65, startMana: 20 },
+  },
+  treant: {
+    id: 'treant',
+    name: 'Dendroide',
+    cost: 3,
+    origin: 'bastion',
+    unitClass: 'guardian',
+    color: '#14532d',
+    accentColor: '#a3e635',
+    abilityName: 'Raíces Ancestrales',
+    abilityDesc: 'Se protege con corteza y enraíza (aturde) al enemigo.',
+    abilityType: 'stun',
+    abilityPower: 220,
+    modelFile: '/models/treant.glb',
+    stats: { hp: 980, attack: 60, attackSpeed: 0.65, armor: 42, range: 1, manaMax: 85, startMana: 30 },
+  },
+  pit_fiend: {
+    id: 'pit_fiend',
+    name: 'Señor del Abismo',
+    cost: 3,
+    origin: 'infierno',
+    unitClass: 'guardian',
+    color: '#991b1b',
+    accentColor: '#facc15',
+    abilityName: 'Tajo Infernal',
+    abilityDesc: 'Golpea con su látigo ardiente a enemigos cercanos.',
+    abilityType: 'aoe',
+    abilityPower: 255,
+    modelFile: '/models/pit_fiend.glb',
+    stats: { hp: 920, attack: 72, attackSpeed: 0.74, armor: 38, range: 1, manaMax: 80, startMana: 30 },
+  },
+
+  // === TIER 4 (4g) ===
+  lich: {
+    id: 'lich',
+    name: 'Liche',
+    cost: 4,
+    origin: 'necropolis',
+    unitClass: 'mistico',
+    color: '#312e81',
+    accentColor: '#22d3ee',
+    abilityName: 'Nube de Muerte',
+    abilityDesc: 'Desata energía necrótica en área sobre varios enemigos.',
+    abilityType: 'aoe',
+    abilityPower: 340,
+    modelFile: '/models/lich.glb',
+    stats: { hp: 740, attack: 68, attackSpeed: 0.80, armor: 24, range: 4, manaMax: 80, startMana: 35 },
+  },
+  emerald_dragon: {
+    id: 'emerald_dragon',
+    name: 'Dragón Esmeralda',
+    cost: 4,
+    origin: 'bastion',
+    unitClass: 'mistico',
+    color: '#059669',
+    accentColor: '#6ee7b7',
+    abilityName: 'Aliento Ácido',
+    abilityDesc: 'Exhala fuego esmeralda en área sobre las tropas rivales.',
+    abilityType: 'aoe',
+    abilityPower: 365,
+    modelFile: '/models/emerald_dragon.glb',
+    stats: { hp: 980, attack: 80, attackSpeed: 0.82, armor: 35, range: 3, manaMax: 85, startMana: 35 },
+  },
+
+  // === TIER 5 (5g) ===
+  angel: {
+    id: 'angel',
+    name: 'Ángel',
+    cost: 5,
+    origin: 'castillo',
+    unitClass: 'mistico',
+    color: '#fef08a',
+    accentColor: '#38bdf8',
+    abilityName: 'Juicio Celestial',
+    abilityDesc: 'Sana al aliado más herido y castiga con luz divina.',
+    abilityType: 'heal',
+    abilityPower: 480,
+    modelFile: '/models/angel.glb',
+    stats: { hp: 1120, attack: 95, attackSpeed: 0.90, armor: 38, range: 2, manaMax: 75, startMana: 35 },
+  },
+  archdevil: {
+    id: 'archdevil',
+    name: 'Archidiablo',
+    cost: 5,
+    origin: 'infierno',
+    unitClass: 'tirador',
+    color: '#450a0a',
+    accentColor: '#ef4444',
+    abilityName: 'Guadaña del Apocalipsis',
+    abilityDesc: 'Inflige un golpe devastador imposible de ignorar.',
+    abilityType: 'smite',
+    abilityPower: 520,
+    modelFile: '/models/archdevil.glb',
+    stats: { hp: 1050, attack: 110, attackSpeed: 0.98, armor: 36, range: 3, manaMax: 75, startMana: 30 },
+  },
+};
+
+export const UNIT_LIST: UnitDefinition[] = Object.values(UNITS);
+export const UNITS_BY_COST: Record<number, UnitDefinition[]> = {
+  1: UNIT_LIST.filter((u) => u.cost === 1),
+  2: UNIT_LIST.filter((u) => u.cost === 2),
+  3: UNIT_LIST.filter((u) => u.cost === 3),
+  4: UNIT_LIST.filter((u) => u.cost === 4),
+  5: UNIT_LIST.filter((u) => u.cost === 5),
+};
+
+export function getStarMultiplier(star: 1 | 2 | 3): { hp: number; atk: number; ability: number } {
+  if (star === 3) return { hp: 3.1, atk: 2.8, ability: 2.5 };
+  if (star === 2) return { hp: 1.8, atk: 1.7, ability: 1.6 };
+  return { hp: 1, atk: 1, ability: 1 };
+}
+
+export function getUnitSellValue(cost: number, star: 1 | 2 | 3): number {
+  if (star === 1) return cost;
+  if (star === 2) return cost === 1 ? 3 : cost * 3 - 1;
+  return cost * 9 - 2;
+}

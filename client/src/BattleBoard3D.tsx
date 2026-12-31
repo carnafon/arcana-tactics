@@ -1,0 +1,715 @@
+import React, { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {
+  BENCH_SIZE,
+  BOARD_COLS,
+  BOARD_ROWS_PER_PLAYER,
+  BOARD_ROWS_TOTAL,
+  CombatEvent,
+  CombatUnitState,
+  GamePhase,
+  MatchCombatSnapshot,
+  OwnedUnit,
+  UNITS,
+} from '../../shared/src';
+
+interface Props {
+  phase: GamePhase;
+  boardUnits: OwnedUnit[];
+  benchUnits: OwnedUnit[];
+  combat?: MatchCombatSnapshot;
+  scouting: boolean;
+  selectedUnitId: string | null;
+  onSelectUnit: (instanceId: string | null) => void;
+  onMoveUnit: (payload: {
+    instanceId: string;
+    toLocation: 'bench' | 'board';
+    benchIndex?: number;
+    row?: number;
+    col?: number;
+  }) => void;
+  onSellUnit: (instanceId: string) => void;
+}
+
+interface OverheadItem {
+  id: string;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  shield: number;
+  mana: number;
+  manaMax: number;
+  star: number;
+  team: 'home' | 'away';
+  name: string;
+  alive: boolean;
+}
+
+interface FloatingBadge {
+  id: string;
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+}
+
+const TILE_SIZE = 1.24;
+const BOARD_W = BOARD_COLS * TILE_SIZE;
+const BOARD_H = BOARD_ROWS_TOTAL * TILE_SIZE;
+
+function gridToWorld(row: number, col: number): THREE.Vector3 {
+  const x = (col - (BOARD_COLS - 1) / 2) * TILE_SIZE;
+  const z = (row - (BOARD_ROWS_TOTAL - 1) / 2) * TILE_SIZE;
+  return new THREE.Vector3(x, 0.08, z);
+}
+
+function benchToWorld(benchIndex: number): THREE.Vector3 {
+  const spacing = 1.06;
+  const x = (benchIndex - (BENCH_SIZE - 1) / 2) * spacing;
+  const z = BOARD_H / 2 + 1.35;
+  return new THREE.Vector3(x, 0.08, z);
+}
+
+export const BattleBoard3D: React.FC<Props> = ({
+  phase,
+  boardUnits,
+  benchUnits,
+  combat,
+  scouting,
+  selectedUnitId,
+  onSelectUnit,
+  onMoveUnit,
+  onSellUnit,
+}) => {
+  const mountRef = useRef<HTMLDivElement>(null);
+  const [overheads, setOverheads] = useState<OverheadItem[]>([]);
+  const [floaters, setFloaters] = useState<FloatingBadge[]>([]);
+
+  // Mutable refs for the Three.js loop
+  const stateRef = useRef({
+    phase,
+    boardUnits,
+    benchUnits,
+    combat,
+    scouting,
+    selectedUnitId,
+  });
+  stateRef.current = { phase, boardUnits, benchUnits, combat, scouting, selectedUnitId };
+
+  const callbacksRef = useRef({ onSelectUnit, onMoveUnit, onSellUnit });
+  callbacksRef.current = { onSelectUnit, onMoveUnit, onSellUnit };
+
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x090e1c, 0.025);
+
+    const camera = new THREE.PerspectiveCamera(42, container.clientWidth / container.clientHeight, 0.1, 100);
+    const updateCamera = () => {
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      const aspect = w / Math.max(1, h);
+      camera.aspect = aspect;
+      if (aspect < 0.85) {
+        camera.position.set(0, 14.5, 13.8);
+      } else if (aspect < 1.2) {
+        camera.position.set(0, 12.2, 12.2);
+      } else {
+        camera.position.set(0, 10.6, 10.8);
+      }
+      camera.lookAt(0, 0, 0.9);
+      camera.updateProjectionMatrix();
+    };
+    updateCamera();
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(renderer.domElement);
+
+    // Lighting
+    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e1b4b, 1.05);
+    scene.add(hemi);
+
+    const key = new THREE.DirectionalLight(0xfff4d6, 1.65);
+    key.position.set(8, 16, 10);
+    key.castShadow = true;
+    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.camera.near = 1;
+    key.shadow.camera.far = 40;
+    key.shadow.camera.left = -10;
+    key.shadow.camera.right = 10;
+    key.shadow.camera.top = 10;
+    key.shadow.camera.bottom = -10;
+    scene.add(key);
+
+    const rim = new THREE.DirectionalLight(0x38bdf8, 0.75);
+    rim.position.set(-9, 7, -8);
+    scene.add(rim);
+
+    // Arena Base Slab
+    const slab = new THREE.Mesh(
+      new THREE.BoxGeometry(BOARD_W + 2.4, 0.7, BOARD_H + 3.8),
+      new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.7, metalness: 0.28 })
+    );
+    slab.position.set(0, -0.36, 0.6);
+    slab.receiveShadow = true;
+    scene.add(slab);
+
+    const goldRim = new THREE.Mesh(
+      new THREE.BoxGeometry(BOARD_W + 0.35, 0.08, BOARD_H + 0.35),
+      new THREE.MeshStandardMaterial({ color: 0xd99b26, roughness: 0.35, metalness: 0.75 })
+    );
+    goldRim.position.set(0, 0.01, 0);
+    scene.add(goldRim);
+
+    // Interactive Tiles
+    const pickTargets: THREE.Mesh[] = [];
+    const boardTiles = new Map<string, THREE.Mesh>();
+    const benchTiles = new Map<number, THREE.Mesh>();
+
+    const tileGeo = new THREE.BoxGeometry(TILE_SIZE - 0.08, 0.08, TILE_SIZE - 0.08);
+    for (let r = 0; r < BOARD_ROWS_TOTAL; r++) {
+      for (let c = 0; c < BOARD_COLS; c++) {
+        const isDark = (r + c) % 2 === 0;
+        const isEnemy = r < BOARD_ROWS_PER_PLAYER;
+        const baseColor = isEnemy
+          ? isDark ? 0x26172a : 0x311e33
+          : isDark ? 0x17243d : 0x1e3050;
+        const mat = new THREE.MeshStandardMaterial({
+          color: baseColor,
+          roughness: 0.65,
+          metalness: 0.15,
+        });
+        const tile = new THREE.Mesh(tileGeo, mat);
+        const pos = gridToWorld(r, c);
+        tile.position.set(pos.x, 0.04, pos.z);
+        tile.receiveShadow = true;
+        tile.userData = { kind: 'board', row: r, col: c, baseColor };
+        scene.add(tile);
+        pickTargets.push(tile);
+        boardTiles.set(`${r},${c}`, tile);
+      }
+    }
+
+    // Center divider rune strip
+    const divider = new THREE.Mesh(
+      new THREE.BoxGeometry(BOARD_W + 0.1, 0.095, 0.06),
+      new THREE.MeshBasicMaterial({ color: 0xf5c156, transparent: true, opacity: 0.65 })
+    );
+    divider.position.set(0, 0.05, 0);
+    scene.add(divider);
+
+    // Bench slots
+    const benchGeo = new THREE.BoxGeometry(0.96, 0.1, 0.96);
+    for (let i = 0; i < BENCH_SIZE; i++) {
+      const baseColor = 0x1e293b;
+      const mat = new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.6, metalness: 0.25 });
+      const bTile = new THREE.Mesh(benchGeo, mat);
+      const pos = benchToWorld(i);
+      bTile.position.set(pos.x, 0.04, pos.z);
+      bTile.receiveShadow = true;
+      bTile.userData = { kind: 'bench', benchIndex: i, baseColor };
+      scene.add(bTile);
+      pickTargets.push(bTile);
+      benchTiles.set(i, bTile);
+    }
+
+    // Model Cache (GLB from Blender!)
+    const loader = new GLTFLoader();
+    const modelCache = new Map<string, THREE.Group>();
+    const modelPromises = new Map<string, Promise<THREE.Group | null>>();
+
+    function getModel(defId: string): Promise<THREE.Group | null> {
+      if (modelCache.has(defId)) return Promise.resolve(modelCache.get(defId)!);
+      if (modelPromises.has(defId)) return modelPromises.get(defId)!;
+      const def = UNITS[defId as keyof typeof UNITS];
+      if (!def) return Promise.resolve(null);
+      const p = new Promise<THREE.Group | null>((resolve) => {
+        loader.load(
+          def.modelFile,
+          (gltf) => {
+            modelCache.set(defId, gltf.scene);
+            resolve(gltf.scene);
+          },
+          undefined,
+          () => resolve(null)
+        );
+      });
+      modelPromises.set(defId, p);
+      return p;
+    }
+
+    // Preload all 16 models in the background
+    Object.keys(UNITS).forEach((id) => getModel(id));
+
+    // Active Unit Meshes
+    interface ActiveMesh {
+      id: string;
+      defId: string;
+      star: number;
+      team: 'home' | 'away';
+      group: THREE.Group;
+      ring: THREE.Mesh;
+      targetPos: THREE.Vector3;
+      lungeOffset: THREE.Vector3;
+      lungeTime: number;
+      flashTime: number;
+      alive: boolean;
+    }
+
+    const meshes = new Map<string, ActiveMesh>();
+    const unitsGroup = new THREE.Group();
+    scene.add(unitsGroup);
+
+    function createUnitMesh(
+      id: string,
+      defId: string,
+      star: number,
+      team: 'home' | 'away',
+      pos: THREE.Vector3
+    ): ActiveMesh {
+      const group = new THREE.Group();
+      group.position.copy(pos);
+
+      const scale = star === 3 ? 1.32 : star === 2 ? 1.15 : 1.0;
+      const ringColor = team === 'away' ? 0xf87171 : star === 3 ? 0xfacc15 : star === 2 ? 0xe2e8f0 : 0x38bdf8;
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.42, 0.50, 24),
+        new THREE.MeshBasicMaterial({ color: ringColor, side: THREE.DoubleSide, transparent: true, opacity: 0.78 })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.03;
+      group.add(ring);
+
+      // Placeholder capsule until GLB resolves
+      const def = UNITS[defId as keyof typeof UNITS];
+      const placeholder = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.30, 0.75, 10),
+        new THREE.MeshStandardMaterial({ color: def?.color || '#94a3b8' })
+      );
+      placeholder.position.y = 0.42;
+      placeholder.name = 'placeholder';
+      group.add(placeholder);
+
+      getModel(defId).then((proto) => {
+        if (!proto || !unitsGroup.children.includes(group)) return;
+        const ph = group.getObjectByName('placeholder');
+        if (ph) group.remove(ph);
+        const clone = proto.clone(true);
+        clone.scale.setScalar(scale * 0.96);
+        clone.traverse((child: any) => {
+          if (child.isMesh) {
+            child.castShadow = true;
+            child.receiveShadow = true;
+          }
+        });
+        clone.rotation.y = team === 'away' ? 0 : Math.PI;
+        group.add(clone);
+      });
+
+      unitsGroup.add(group);
+      return {
+        id,
+        defId,
+        star,
+        team,
+        group,
+        ring,
+        targetPos: pos.clone(),
+        lungeOffset: new THREE.Vector3(),
+        lungeTime: 0,
+        flashTime: 0,
+        alive: true,
+      };
+    }
+
+    // Combat Playback State
+    let activeCombatKey = '';
+    let combatStartMs = 0;
+    let nextEventIdx = 0;
+    let simUnits = new Map<string, CombatUnitState>();
+    let localFloaters: Array<{ id: string; world: THREE.Vector3; text: string; color: string; born: number }> = [];
+
+    function syncPrepMeshes() {
+      const { boardUnits: bUnits, benchUnits: bnUnits } = stateRef.current;
+      const desired = new Set<string>();
+
+      const all: Array<{ u: OwnedUnit; pos: THREE.Vector3 }> = [];
+      for (const u of bUnits) {
+        if (u.row !== undefined && u.col !== undefined) {
+          all.push({ u, pos: gridToWorld(4 + u.row, u.col) });
+        }
+      }
+      for (const u of bnUnits) {
+        if (u.benchIndex !== undefined) {
+          all.push({ u, pos: benchToWorld(u.benchIndex) });
+        }
+      }
+
+      for (const { u, pos } of all) {
+        desired.add(u.instanceId);
+        const existing = meshes.get(u.instanceId);
+        if (!existing || existing.star !== u.star) {
+          if (existing) {
+            unitsGroup.remove(existing.group);
+            meshes.delete(u.instanceId);
+          }
+          meshes.set(u.instanceId, createUnitMesh(u.instanceId, u.defId, u.star, 'home', pos));
+        } else {
+          existing.targetPos.copy(pos);
+          existing.alive = true;
+          existing.group.visible = true;
+        }
+      }
+
+      for (const [id, m] of meshes.entries()) {
+        if (!desired.has(id)) {
+          unitsGroup.remove(m.group);
+          meshes.delete(id);
+        }
+      }
+    }
+
+    function syncCombatInit(combatSnap: MatchCombatSnapshot) {
+      for (const [, m] of meshes.entries()) unitsGroup.remove(m.group);
+      meshes.clear();
+      simUnits.clear();
+      nextEventIdx = 0;
+      combatStartMs = performance.now();
+      localFloaters = [];
+
+      // Keep bench units visible during combat
+      for (const u of stateRef.current.benchUnits) {
+        if (u.benchIndex !== undefined) {
+          const pos = benchToWorld(u.benchIndex);
+          meshes.set(u.instanceId, createUnitMesh(u.instanceId, u.defId, u.star, 'home', pos));
+        }
+      }
+
+      for (const cu of combatSnap.units) {
+        simUnits.set(cu.instanceId, { ...cu });
+        const pos = gridToWorld(cu.row, cu.col);
+        meshes.set(cu.instanceId, createUnitMesh(cu.instanceId, cu.defId, cu.star, cu.team, pos));
+      }
+    }
+
+    function applyCombatEvent(ev: CombatEvent) {
+      const actorMesh = meshes.get(ev.actorId);
+      const targetMesh = ev.targetId ? meshes.get(ev.targetId) : undefined;
+      const actorSim = simUnits.get(ev.actorId);
+      const targetSim = ev.targetId ? simUnits.get(ev.targetId) : undefined;
+
+      if (ev.type === 'move' && ev.row !== undefined && ev.col !== undefined && actorMesh && actorSim) {
+        actorSim.row = ev.row;
+        actorSim.col = ev.col;
+        actorMesh.targetPos.copy(gridToWorld(ev.row, ev.col));
+      } else if (ev.type === 'attack' && actorMesh && targetMesh && targetSim) {
+        const dir = new THREE.Vector3().subVectors(targetMesh.group.position, actorMesh.group.position).normalize();
+        actorMesh.lungeOffset.copy(dir.multiplyScalar(0.32));
+        actorMesh.lungeTime = 0.18;
+        if (actorSim) actorSim.mana = Math.min(actorSim.manaMax, actorSim.mana + 12);
+        if (ev.value) {
+          if (targetSim.shield > 0) {
+            const abs = Math.min(targetSim.shield, ev.value);
+            targetSim.shield -= abs;
+          }
+          targetSim.hp = Math.max(0, targetSim.hp - ev.value);
+          targetSim.mana = Math.min(targetSim.manaMax, targetSim.mana + 6);
+          localFloaters.push({
+            id: `${Math.random()}`,
+            world: targetMesh.group.position.clone().add(new THREE.Vector3(0, 1.5, 0)),
+            text: `-${ev.value}`,
+            color: '#f8fafc',
+            born: performance.now(),
+          });
+        }
+      } else if (ev.type === 'spell' && actorMesh) {
+        actorMesh.flashTime = 0.35;
+        localFloaters.push({
+          id: `${Math.random()}`,
+          world: actorMesh.group.position.clone().add(new THREE.Vector3(0, 1.85, 0)),
+          text: ev.label || '¡Hechizo!',
+          color: ev.color || '#38bdf8',
+          born: performance.now(),
+        });
+        if (actorSim) actorSim.mana = 0;
+        if (targetSim && ev.value) {
+          targetSim.hp = Math.max(0, targetSim.hp - ev.value);
+        }
+      } else if (ev.type === 'heal' && targetSim && targetMesh && ev.value) {
+        targetSim.hp = Math.min(targetSim.maxHp, targetSim.hp + ev.value);
+        localFloaters.push({
+          id: `${Math.random()}`,
+          world: targetMesh.group.position.clone().add(new THREE.Vector3(0, 1.6, 0)),
+          text: `+${ev.value}`,
+          color: '#34d399',
+          born: performance.now(),
+        });
+      } else if (ev.type === 'shield' && targetSim && ev.value) {
+        targetSim.shield += ev.value;
+      } else if (ev.type === 'death' && actorMesh && actorSim) {
+        actorSim.alive = false;
+        actorMesh.alive = false;
+      }
+    }
+
+    // Raycasting for mouse & touch selection/placement
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+
+    function handlePointerDown(e: PointerEvent) {
+      if (stateRef.current.scouting) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+
+      const hits = raycaster.intersectObjects(pickTargets, false);
+      if (hits.length === 0) {
+        callbacksRef.current.onSelectUnit(null);
+        return;
+      }
+
+      const data = hits[0].object.userData;
+      const selId = stateRef.current.selectedUnitId;
+
+      if (data.kind === 'bench') {
+        const idx = data.benchIndex as number;
+        const occupant = stateRef.current.benchUnits.find((u) => u.benchIndex === idx);
+        if (selId && selId !== occupant?.instanceId) {
+          callbacksRef.current.onMoveUnit({ instanceId: selId, toLocation: 'bench', benchIndex: idx });
+          callbacksRef.current.onSelectUnit(null);
+        } else if (occupant) {
+          if (e.button === 2) {
+            callbacksRef.current.onSellUnit(occupant.instanceId);
+            callbacksRef.current.onSelectUnit(null);
+          } else {
+            callbacksRef.current.onSelectUnit(selId === occupant.instanceId ? null : occupant.instanceId);
+          }
+        } else {
+          callbacksRef.current.onSelectUnit(null);
+        }
+      } else if (data.kind === 'board') {
+        const globalRow = data.row as number;
+        const col = data.col as number;
+        if (globalRow < BOARD_ROWS_PER_PLAYER) {
+          callbacksRef.current.onSelectUnit(null);
+          return;
+        }
+        const localRow = globalRow - BOARD_ROWS_PER_PLAYER;
+        const occupant = stateRef.current.boardUnits.find((u) => u.row === localRow && u.col === col);
+        if (stateRef.current.phase === 'prep') {
+          if (selId && selId !== occupant?.instanceId) {
+            callbacksRef.current.onMoveUnit({
+              instanceId: selId,
+              toLocation: 'board',
+              row: localRow,
+              col,
+            });
+            callbacksRef.current.onSelectUnit(null);
+          } else if (occupant) {
+            if (e.button === 2) {
+              callbacksRef.current.onSellUnit(occupant.instanceId);
+              callbacksRef.current.onSelectUnit(null);
+            } else {
+              callbacksRef.current.onSelectUnit(selId === occupant.instanceId ? null : occupant.instanceId);
+            }
+          } else {
+            callbacksRef.current.onSelectUnit(null);
+          }
+        } else if (occupant) {
+          callbacksRef.current.onSelectUnit(occupant.instanceId);
+        }
+      }
+    }
+
+    const preventContext = (e: MouseEvent) => e.preventDefault();
+    renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    renderer.domElement.addEventListener('contextmenu', preventContext);
+
+    const onResize = () => {
+      if (!container) return;
+      renderer.setSize(container.clientWidth, container.clientHeight);
+      updateCamera();
+    };
+    window.addEventListener('resize', onResize);
+
+    // Animation loop
+    let animId = 0;
+    let lastOverlayPush = 0;
+    const projVec = new THREE.Vector3();
+
+    const animate = (now: number) => {
+      animId = requestAnimationFrame(animate);
+      const { phase: curPhase, combat: curCombat, selectedUnitId: selId } = stateRef.current;
+
+      if (curPhase === 'combat' && curCombat && !stateRef.current.scouting) {
+        const key = `${curCombat.homePlayerId}_${curCombat.awayPlayerId}_${curCombat.events.length}`;
+        if (activeCombatKey !== key) {
+          activeCombatKey = key;
+          syncCombatInit(curCombat);
+        }
+        const elapsed = now - combatStartMs;
+        while (nextEventIdx < curCombat.events.length && curCombat.events[nextEventIdx].t <= elapsed) {
+          applyCombatEvent(curCombat.events[nextEventIdx]);
+          nextEventIdx++;
+        }
+      } else {
+        if (activeCombatKey !== '') activeCombatKey = '';
+        syncPrepMeshes();
+      }
+
+      // Highlight player tiles when a unit is selected
+      for (const [k, tile] of boardTiles.entries()) {
+        const [gr] = k.split(',').map(Number);
+        const mat = tile.material as THREE.MeshStandardMaterial;
+        if (selId && gr >= BOARD_ROWS_PER_PLAYER && curPhase === 'prep' && !stateRef.current.scouting) {
+          mat.emissive.setHex(0x1d4ed8);
+          mat.emissiveIntensity = 0.25;
+        } else {
+          mat.emissive.setHex(0x000000);
+          mat.emissiveIntensity = 0;
+        }
+      }
+
+      // Update meshes
+      for (const [, m] of meshes.entries()) {
+        if (!m.alive) {
+          m.group.scale.lerp(new THREE.Vector3(0.01, 0.01, 0.01), 0.14);
+          if (m.group.scale.y < 0.05) m.group.visible = false;
+          continue;
+        }
+        m.group.position.lerp(m.targetPos, 0.16);
+        if (m.lungeTime > 0) {
+          m.lungeTime -= 0.016;
+          m.group.position.addScaledVector(m.lungeOffset, Math.max(0, m.lungeTime / 0.18));
+        }
+        // Subtle idle float
+        const bob = Math.sin(now * 0.003 + m.targetPos.x) * 0.025;
+        m.group.position.y = m.targetPos.y + bob;
+
+        const ringMat = m.ring.material as THREE.MeshBasicMaterial;
+        if (m.id === selId) {
+          ringMat.color.setHex(0xfde047);
+          m.ring.scale.setScalar(1.18 + Math.sin(now * 0.008) * 0.08);
+        } else if (m.flashTime > 0) {
+          m.flashTime -= 0.016;
+          ringMat.color.setHex(0xffffff);
+          m.ring.scale.setScalar(1.4);
+        } else {
+          ringMat.color.setHex(m.team === 'away' ? 0xf87171 : m.star === 3 ? 0xfacc15 : m.star === 2 ? 0xe2e8f0 : 0x38bdf8);
+          m.ring.scale.setScalar(1.0);
+        }
+      }
+
+      renderer.render(scene, camera);
+
+      // Push 2D overhead HP/mana bars at ~20Hz for smooth mobile performance
+      if (now - lastOverlayPush > 48) {
+        lastOverlayPush = now;
+        const w = container.clientWidth;
+        const h = container.clientHeight;
+        const items: OverheadItem[] = [];
+        for (const [, m] of meshes.entries()) {
+          if (!m.alive || !m.group.visible) continue;
+          const sim = simUnits.get(m.id);
+          if (curPhase === 'combat' && curCombat && !sim) continue; // skip bench bars during combat focus
+          projVec.copy(m.group.position).add(new THREE.Vector3(0, 1.48, 0)).project(camera);
+          if (projVec.z > 1) continue;
+          const x = (projVec.x * 0.5 + 0.5) * w;
+          const y = (-projVec.y * 0.5 + 0.5) * h;
+          const def = UNITS[m.defId as keyof typeof UNITS];
+          items.push({
+            id: m.id,
+            x,
+            y,
+            hp: sim ? sim.hp : def.stats.hp,
+            maxHp: sim ? sim.maxHp : def.stats.hp,
+            shield: sim ? sim.shield : 0,
+            mana: sim ? sim.mana : 0,
+            manaMax: sim ? sim.manaMax : def.stats.manaMax,
+            star: m.star,
+            team: m.team,
+            name: def.name,
+            alive: m.alive,
+          });
+        }
+        setOverheads(items);
+
+        localFloaters = localFloaters.filter((f) => now - f.born < 950);
+        const fItems: FloatingBadge[] = localFloaters.map((f) => {
+          const age = (now - f.born) / 950;
+          projVec.copy(f.world).add(new THREE.Vector3(0, age * 0.9, 0)).project(camera);
+          return {
+            id: f.id,
+            x: (projVec.x * 0.5 + 0.5) * w,
+            y: (-projVec.y * 0.5 + 0.5) * h,
+            text: f.text,
+            color: f.color,
+          };
+        });
+        setFloaters(fItems);
+      }
+    };
+
+    animId = requestAnimationFrame(animate);
+
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener('resize', onResize);
+      renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+      renderer.domElement.removeEventListener('contextmenu', preventContext);
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+    };
+  }, []);
+
+  return (
+    <div className="board-canvas-wrap" ref={mountRef}>
+      <div className="overlay-bars">
+        {overheads.map((it) => {
+          const hpPct = Math.max(0, Math.min(100, (it.hp / Math.max(1, it.maxHp)) * 100));
+          const manaPct = Math.max(0, Math.min(100, (it.mana / Math.max(1, it.manaMax)) * 100));
+          return (
+            <div key={it.id} className="unit-overhead" style={{ left: it.x, top: it.y }}>
+              <span
+                className="unit-stars"
+                style={{ color: it.star === 3 ? '#facc15' : it.star === 2 ? '#e2e8f0' : '#94a3b8' }}
+              >
+                {'★'.repeat(it.star)}
+              </span>
+              <div className="overhead-hp">
+                <div
+                  className="overhead-hp-fill"
+                  style={{
+                    width: `${hpPct}%`,
+                    background: it.team === 'away' ? '#ef4444' : '#22c55e',
+                  }}
+                />
+              </div>
+              {phase === 'combat' && (
+                <div className="overhead-mana">
+                  <div className="overhead-mana-fill" style={{ width: `${manaPct}%` }} />
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {floaters.map((f) => (
+          <div key={f.id} className="floating-text" style={{ left: f.x, top: f.y, color: f.color }}>
+            {f.text}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
