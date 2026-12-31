@@ -68,6 +68,7 @@ export class MatchInstance {
   private timer: NodeJS.Timeout | null = null;
   private lastCombats: Record<string, MatchCombatSnapshot> = {};
   private results: GameSnapshot['results'];
+  private leftPlayerIds = new Set<string>();
   private onUpdate: (match: MatchInstance) => void;
   private onFinished: (matchId: string) => void;
 
@@ -237,6 +238,11 @@ export class MatchInstance {
     if (alive.length <= 1) {
       this.finishMatch();
       return;
+    }
+
+    // TFT-style auto-deploy: fill any open board slots from the bench before combat starts!
+    for (const p of alive) {
+      this.autoFillBoard(p);
     }
 
     // Shuffle for matchmaking pairings
@@ -609,22 +615,38 @@ export class MatchInstance {
     }
 
     // Deploy strongest units up to level cap
-    const deployed = bot.units.filter((u) => u.location === 'board');
-    if (deployed.length < bot.level) {
-      const bench = bot.units
-        .filter((u) => u.location === 'bench')
-        .sort((a, b) => b.star - a.star || UNITS[b.defId].cost - UNITS[a.defId].cost);
-      for (const u of bench) {
-        if (bot.units.filter((x) => x.location === 'board').length >= bot.level) break;
-        const def = UNITS[u.defId];
-        const spot = this.findFreeBoardSpot(bot, def.stats.range === 1 ? 0 : 3);
-        if (spot) {
-          u.location = 'board';
-          u.row = spot.row;
-          u.col = spot.col;
-          u.benchIndex = undefined;
-        }
+    this.autoFillBoard(bot);
+  }
+
+  private autoFillBoard(p: MatchPlayer) {
+    const deployedCount = () => p.units.filter((x) => x.location === 'board').length;
+    if (deployedCount() >= p.level) return;
+    const bench = p.units
+      .filter((u) => u.location === 'bench')
+      .sort((a, b) => b.star - a.star || UNITS[b.defId].cost - UNITS[a.defId].cost);
+    for (const u of bench) {
+      if (deployedCount() >= p.level) break;
+      const def = UNITS[u.defId];
+      const spot = this.findFreeBoardSpot(p, def.stats.range === 1 ? 0 : 3);
+      if (spot) {
+        u.location = 'board';
+        u.row = spot.row;
+        u.col = spot.col;
+        u.benchIndex = undefined;
       }
+    }
+  }
+
+  markPlayerLeft(playerId: string) {
+    this.leftPlayerIds.add(playerId);
+    const p = this.players.find((x) => x.id === playerId);
+    if (p && !p.eliminated && this.phase !== 'finished') {
+      const remaining = this.players.filter((x) => !x.eliminated).length;
+      p.hp = 0;
+      p.eliminated = true;
+      p.placement = p.placement ?? remaining;
+      for (const u of p.units) this.returnToPool(u.defId, u.star);
+      p.units = [];
     }
   }
 
@@ -674,6 +696,6 @@ export class MatchInstance {
   }
 
   getHumanPlayerIds(): string[] {
-    return this.players.filter((p) => !p.isBot).map((p) => p.id);
+    return this.players.filter((p) => !p.isBot && !this.leftPlayerIds.has(p.id)).map((p) => p.id);
   }
 }

@@ -398,6 +398,7 @@ export const BattleBoard3D: React.FC<Props> = ({
     // Bench Stone Pedestals (all 9 clearly raised and framed!)
     const benchTex = createStoneTexture('#363b47', 'rgba(245,193,86,0.38)', false);
     const benchGeo = new THREE.BoxGeometry(0.98, 0.14, 0.98);
+    const benchTiles = new Map<number, THREE.Mesh>();
     for (let i = 0; i < BENCH_SIZE; i++) {
       const mat = new THREE.MeshStandardMaterial({
         map: benchTex.map,
@@ -413,6 +414,7 @@ export const BattleBoard3D: React.FC<Props> = ({
       bTile.userData = { kind: 'bench', benchIndex: i };
       scene.add(bTile);
       pickTargets.push(bTile);
+      benchTiles.set(i, bTile);
     }
 
     // Model Cache (GLB from Blender!)
@@ -456,8 +458,12 @@ export const BattleBoard3D: React.FC<Props> = ({
     }
 
     const meshes = new Map<string, ActiveMesh>();
+    const unitHitboxes: THREE.Mesh[] = [];
     const unitsGroup = new THREE.Group();
     scene.add(unitsGroup);
+
+    const hitGeo = new THREE.CylinderGeometry(0.46, 0.46, 1.35, 8);
+    const hitMat = new THREE.MeshBasicMaterial({ visible: false });
 
     function createUnitMesh(
       id: string,
@@ -468,6 +474,12 @@ export const BattleBoard3D: React.FC<Props> = ({
     ): ActiveMesh {
       const group = new THREE.Group();
       group.position.copy(pos);
+
+      const hitbox = new THREE.Mesh(hitGeo, hitMat);
+      hitbox.position.y = 0.72;
+      hitbox.userData = { unitId: id, team };
+      group.add(hitbox);
+      if (team === 'home') unitHitboxes.push(hitbox);
 
       const scale = star === 3 ? 1.32 : star === 2 ? 1.15 : 1.0;
       const ringColor = team === 'away' ? 0xf87171 : star === 3 ? 0xfacc15 : star === 2 ? 0xe2e8f0 : 0x38bdf8;
@@ -572,6 +584,8 @@ export const BattleBoard3D: React.FC<Props> = ({
       }
       for (const [id, m] of meshes.entries()) {
         if (!desired.has(id)) {
+          const hbIdx = unitHitboxes.findIndex((h) => h.userData?.unitId === id);
+          if (hbIdx !== -1) unitHitboxes.splice(hbIdx, 1);
           unitsGroup.remove(m.group);
           meshes.delete(id);
         }
@@ -581,6 +595,7 @@ export const BattleBoard3D: React.FC<Props> = ({
     function syncCombatInit(combatSnap: MatchCombatSnapshot) {
       for (const [, m] of meshes.entries()) unitsGroup.remove(m.group);
       meshes.clear();
+      unitHitboxes.length = 0;
       simUnits.clear();
       nextEventIdx = 0;
       combatStartMs = performance.now();
@@ -652,23 +667,60 @@ export const BattleBoard3D: React.FC<Props> = ({
       }
     }
 
-    // === MOUSE & TOUCH CLICK + DRAG-TO-MOVE & DRAG-DOWN-TO-SELL ===
+    // === TRUE TFT DRAG-AND-DROP (MOUSE & TOUCH) + TAP-TO-PLACE + DRAG-DOWN-TO-SELL ===
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
+    const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.15);
+    const dragWorldPos = new THREE.Vector3();
     let draggingUnit: OwnedUnit | null = null;
     let dragStartX = 0;
     let dragStartY = 0;
     let isDraggingMoved = false;
+    let dragHoverTile: any = null;
+    let dragHoverPos: THREE.Vector3 | null = null;
 
     const getSellZoneY = () => window.innerHeight - 135;
 
-    function pickTile(clientX: number, clientY: number) {
+    function updateRay(clientX: number, clientY: number) {
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
+    }
+
+    function pickTile(clientX: number, clientY: number) {
+      updateRay(clientX, clientY);
       const hits = raycaster.intersectObjects(pickTargets, false);
       return hits.length > 0 ? hits[0].object.userData : null;
+    }
+
+    function pickOwnedUnit(clientX: number, clientY: number): OwnedUnit | undefined {
+      updateRay(clientX, clientY);
+      // 1. Check invisible unit body hitboxes first (so grabbing wings/head/torso works!)
+      const uHits = raycaster.intersectObjects(unitHitboxes, false);
+      if (uHits.length > 0) {
+        const uid = uHits[0].object.userData?.unitId;
+        const found =
+          stateRef.current.benchUnits.find((u) => u.instanceId === uid) ||
+          stateRef.current.boardUnits.find((u) => u.instanceId === uid);
+        if (found) return found;
+      }
+      // 2. Fall back to tile underneath
+      const tHits = raycaster.intersectObjects(pickTargets, false);
+      return tHits.length > 0 ? findOwnedAtTile(tHits[0].object.userData) : undefined;
+    }
+
+    function findTileNearestPoint(pt: THREE.Vector3): any {
+      let best: any = null;
+      let bestDist = 0.95;
+      for (const t of pickTargets) {
+        const d = Math.hypot(t.position.x - pt.x, t.position.z - pt.z);
+        if (d < bestDist) {
+          bestDist = d;
+          best = t.userData;
+        }
+      }
+      return best;
     }
 
     function findOwnedAtTile(data: any): OwnedUnit | undefined {
@@ -684,8 +736,8 @@ export const BattleBoard3D: React.FC<Props> = ({
 
     function onPointerDown(e: PointerEvent) {
       if (stateRef.current.scouting) return;
+      const occupant = pickOwnedUnit(e.clientX, e.clientY);
       const data = pickTile(e.clientX, e.clientY);
-      const occupant = findOwnedAtTile(data);
 
       if (e.button === 2 && occupant) {
         callbacksRef.current.onSellUnit(occupant.instanceId);
@@ -698,11 +750,13 @@ export const BattleBoard3D: React.FC<Props> = ({
         dragStartX = e.clientX;
         dragStartY = e.clientY;
         isDraggingMoved = false;
+        dragHoverTile = null;
+        dragHoverPos = null;
         callbacksRef.current.onSelectUnit(occupant.instanceId);
         return;
       }
 
-      // Click-to-place if a unit was already selected
+      // Tap-to-place if a unit was already selected
       const selId = stateRef.current.selectedUnitId;
       if (selId && data) {
         if (data.kind === 'bench') {
@@ -724,10 +778,15 @@ export const BattleBoard3D: React.FC<Props> = ({
     function onPointerMove(e: PointerEvent) {
       if (!draggingUnit) return;
       const dist = Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY);
-      if (dist > 10) isDraggingMoved = true;
+      if (dist > 8) isDraggingMoved = true;
       if (isDraggingMoved) {
         const overSell = e.clientY >= getSellZoneY();
         callbacksRef.current.onDragSellState?.(draggingUnit, overSell);
+        updateRay(e.clientX, e.clientY);
+        if (raycaster.ray.intersectPlane(dragPlane, dragWorldPos)) {
+          dragHoverPos = dragWorldPos.clone();
+          dragHoverTile = overSell ? null : findTileNearestPoint(dragWorldPos);
+        }
       }
     }
 
@@ -735,8 +794,11 @@ export const BattleBoard3D: React.FC<Props> = ({
       if (!draggingUnit) return;
       const unit = draggingUnit;
       const moved = isDraggingMoved;
+      const dropTile = dragHoverTile ?? pickTile(e.clientX, e.clientY);
       draggingUnit = null;
       isDraggingMoved = false;
+      dragHoverTile = null;
+      dragHoverPos = null;
       callbacksRef.current.onDragSellState?.(null, false);
 
       if (!moved) return; // keep selected for tap-to-place!
@@ -747,17 +809,20 @@ export const BattleBoard3D: React.FC<Props> = ({
         return;
       }
 
-      const data = pickTile(e.clientX, e.clientY);
-      if (data) {
-        if (data.kind === 'bench') {
-          callbacksRef.current.onMoveUnit({ instanceId: unit.instanceId, toLocation: 'bench', benchIndex: data.benchIndex });
+      if (dropTile) {
+        if (dropTile.kind === 'bench') {
+          callbacksRef.current.onMoveUnit({
+            instanceId: unit.instanceId,
+            toLocation: 'bench',
+            benchIndex: dropTile.benchIndex,
+          });
           callbacksRef.current.onSelectUnit(null);
-        } else if (data.kind === 'board' && data.row >= BOARD_ROWS_PER_PLAYER && stateRef.current.phase === 'prep') {
+        } else if (dropTile.kind === 'board' && dropTile.row >= BOARD_ROWS_PER_PLAYER && stateRef.current.phase === 'prep') {
           callbacksRef.current.onMoveUnit({
             instanceId: unit.instanceId,
             toLocation: 'board',
-            row: data.row - BOARD_ROWS_PER_PLAYER,
-            col: data.col,
+            row: dropTile.row - BOARD_ROWS_PER_PLAYER,
+            col: dropTile.col,
           });
           callbacksRef.current.onSelectUnit(null);
         }
@@ -822,11 +887,27 @@ export const BattleBoard3D: React.FC<Props> = ({
       }
 
       for (const [k, tile] of boardTiles.entries()) {
-        const [gr] = k.split(',').map(Number);
+        const [gr, gc] = k.split(',').map(Number);
         const mat = tile.material as THREE.MeshStandardMaterial;
-        if (selId && gr >= BOARD_ROWS_PER_PLAYER && curPhase === 'prep' && !stateRef.current.scouting) {
-          mat.emissive.setHex(0x1d4ed8);
-          mat.emissiveIntensity = 0.24;
+        const isHovered =
+          dragHoverTile?.kind === 'board' && dragHoverTile.row === gr && dragHoverTile.col === gc;
+        if (isHovered && gr >= BOARD_ROWS_PER_PLAYER && curPhase === 'prep' && !stateRef.current.scouting) {
+          mat.emissive.setHex(0xd99b26);
+          mat.emissiveIntensity = 0.65;
+        } else if (selId && gr >= BOARD_ROWS_PER_PLAYER && curPhase === 'prep' && !stateRef.current.scouting) {
+          mat.emissive.setHex(0x8c6222);
+          mat.emissiveIntensity = 0.28;
+        } else {
+          mat.emissive.setHex(0x000000);
+          mat.emissiveIntensity = 0;
+        }
+      }
+
+      for (const [bi, bTile] of benchTiles.entries()) {
+        const mat = bTile.material as THREE.MeshStandardMaterial;
+        if (dragHoverTile?.kind === 'bench' && dragHoverTile.benchIndex === bi) {
+          mat.emissive.setHex(0xd99b26);
+          mat.emissiveIntensity = 0.65;
         } else {
           mat.emissive.setHex(0x000000);
           mat.emissiveIntensity = 0;
@@ -839,12 +920,17 @@ export const BattleBoard3D: React.FC<Props> = ({
           if (m.group.scale.y < 0.05) m.group.visible = false;
           continue;
         }
-        m.group.position.lerp(m.targetPos, 0.16);
-        if (m.lungeTime > 0) {
-          m.lungeTime -= 0.016;
-          m.group.position.addScaledVector(m.lungeOffset, Math.max(0, m.lungeTime / 0.18));
+        const isBeingDragged = draggingUnit && isDraggingMoved && m.id === draggingUnit.instanceId && dragHoverPos;
+        if (isBeingDragged && dragHoverPos) {
+          m.group.position.lerp(new THREE.Vector3(dragHoverPos.x, 0.72, dragHoverPos.z), 0.45);
+        } else {
+          m.group.position.lerp(m.targetPos, 0.16);
+          if (m.lungeTime > 0) {
+            m.lungeTime -= 0.016;
+            m.group.position.addScaledVector(m.lungeOffset, Math.max(0, m.lungeTime / 0.18));
+          }
+          m.group.position.y = m.targetPos.y + Math.sin(now * 0.003 + m.targetPos.x) * 0.025;
         }
-        m.group.position.y = m.targetPos.y + Math.sin(now * 0.003 + m.targetPos.x) * 0.025;
 
         const ringMat = m.ring.material as THREE.MeshBasicMaterial;
         if (m.id === selId) {

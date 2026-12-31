@@ -52,14 +52,50 @@ function generateRoomCode(): string {
   return rooms.has(code) ? generateRoomCode() : code;
 }
 
+function leaveCurrentMatch(userId: string) {
+  const oldMatchId = userToMatch.get(userId);
+  if (!oldMatchId) return;
+  userToMatch.delete(userId);
+  const oldMatch = matches.get(oldMatchId);
+  if (oldMatch) {
+    oldMatch.markPlayerLeft(userId);
+    // Destroy abandoned match immediately so its timers stop and can never leak!
+    if (oldMatch.getHumanPlayerIds().length === 0) {
+      oldMatch.destroy();
+      matches.delete(oldMatchId);
+    }
+  }
+}
+
+function leaveCurrentRoom(userId: string) {
+  const oldCode = userToRoom.get(userId);
+  if (!oldCode || !rooms.has(oldCode)) return;
+  const old = rooms.get(oldCode)!;
+  old.memberIds = old.memberIds.filter((id) => id !== userId);
+  userToRoom.delete(userId);
+  if (old.memberIds.length === 0) {
+    rooms.delete(oldCode);
+  } else {
+    if (old.state.hostId === userId) old.state.hostId = old.memberIds[0];
+    broadcastRoom(oldCode);
+  }
+}
+
 function broadcastMatch(match: MatchInstance) {
   for (const uid of match.getHumanPlayerIds()) {
+    // Double-lock: never send state for a match the user already exited!
+    if (userToMatch.get(uid) !== match.id) continue;
     const sock = userSockets.get(uid);
     if (sock) sock.emit('game:state', match.getSnapshotFor(uid));
   }
 }
 
 function launchMatch(participants: UserProfile[], roomCode?: string) {
+  for (const u of participants) {
+    removeFromQueue(u.id);
+    leaveCurrentMatch(u.id);
+    leaveCurrentRoom(u.id);
+  }
   const match = new MatchInstance(
     participants.map((u) => ({
       id: u.id,
@@ -75,8 +111,8 @@ function launchMatch(participants: UserProfile[], roomCode?: string) {
     (matchId) => {
       const m = matches.get(matchId);
       if (m) {
-        for (const uid of m.getHumanPlayerIds()) {
-          if (userToMatch.get(uid) === matchId) userToMatch.delete(uid);
+        for (const [uid, mid] of Array.from(userToMatch.entries())) {
+          if (mid === matchId) userToMatch.delete(uid);
         }
         m.destroy();
         matches.delete(matchId);
@@ -86,7 +122,6 @@ function launchMatch(participants: UserProfile[], roomCode?: string) {
   matches.set(match.id, match);
   for (const u of participants) {
     userToMatch.set(u.id, match.id);
-    userToRoom.delete(u.id);
     const sock = userSockets.get(u.id);
     if (sock) sock.emit('match:started', { matchId: match.id });
   }
@@ -265,8 +300,14 @@ io.on('connection', (socket) => {
     socket.emit('game:state', matches.get(existingMatchId)!.getSnapshotFor(user.id));
   }
 
+  // Instant solo match directly vs 7 bots
+  socket.on('solo:start', () => {
+    launchMatch([user]);
+  });
+
   socket.on('queue:join', () => {
-    if (userToMatch.has(user.id)) return;
+    leaveCurrentMatch(user.id);
+    leaveCurrentRoom(user.id);
     if (!queue.some((q) => q.id === user.id)) {
       queue.push(user);
       if (!queueStartedAt) queueStartedAt = Date.now();
@@ -288,13 +329,8 @@ io.on('connection', (socket) => {
 
   socket.on('room:create', (opts?: { isPrivate?: boolean; autoFillBots?: boolean }) => {
     removeFromQueue(user.id);
-    const oldCode = userToRoom.get(user.id);
-    if (oldCode && rooms.has(oldCode)) {
-      const old = rooms.get(oldCode)!;
-      old.memberIds = old.memberIds.filter((id) => id !== user.id);
-      if (old.memberIds.length === 0) rooms.delete(oldCode);
-      else broadcastRoom(oldCode);
-    }
+    leaveCurrentMatch(user.id);
+    leaveCurrentRoom(user.id);
     const code = generateRoomCode();
     const room = {
       state: {
@@ -329,6 +365,8 @@ io.on('connection', (socket) => {
         return;
       }
       removeFromQueue(user.id);
+      leaveCurrentMatch(user.id);
+      leaveCurrentRoom(user.id);
       room.memberIds.push(user.id);
       userToRoom.set(user.id, code);
     }
@@ -336,18 +374,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('room:leave', () => {
-    const code = userToRoom.get(user.id);
-    if (!code || !rooms.has(code)) return;
-    const room = rooms.get(code)!;
-    room.memberIds = room.memberIds.filter((id) => id !== user.id);
-    userToRoom.delete(user.id);
+    leaveCurrentRoom(user.id);
     socket.emit('room:left');
-    if (room.memberIds.length === 0) {
-      rooms.delete(code);
-    } else {
-      if (room.state.hostId === user.id) room.state.hostId = room.memberIds[0];
-      broadcastRoom(code);
-    }
   });
 
   socket.on('room:start', () => {
@@ -388,7 +416,7 @@ io.on('connection', (socket) => {
     m?.moveUnit(user.id, payload);
   });
   socket.on('game:leave', () => {
-    userToMatch.delete(user.id);
+    leaveCurrentMatch(user.id);
   });
 
   socket.on('disconnect', () => {

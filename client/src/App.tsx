@@ -65,6 +65,8 @@ export default function App() {
 
   const socketRef = useRef<Socket | null>(null);
   const googleBtnRef = useRef<HTMLDivElement>(null);
+  // Strict client-side guard: ignore any stale game:state from an exited or previous match!
+  const activeMatchIdRef = useRef<string | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -164,13 +166,18 @@ export default function App() {
       setRoomError(msg);
       showToast(msg);
     });
-    sock.on('match:started', () => {
+    sock.on('match:started', (data: { matchId: string }) => {
+      activeMatchIdRef.current = data?.matchId || null;
       setRoom(null);
       setQueueStatus((q) => ({ ...q, inQueue: false }));
       setScoutId(null);
       setSelectedUnitId(null);
+      setDragUnit(null);
+      setIsOverSell(false);
     });
     sock.on('game:state', (snap: GameSnapshot) => {
+      // Never yank the player back into a match they left or mix two matches!
+      if (!activeMatchIdRef.current || snap.matchId !== activeMatchIdRef.current) return;
       setGame(snap);
       if (snap.phase === 'finished') {
         const meRes = snap.results?.find((x) => x.playerId === user.id);
@@ -257,6 +264,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    activeMatchIdRef.current = null;
     localStorage.removeItem(TOKEN_KEY);
     setToken(null);
     setUser(null);
@@ -286,11 +294,14 @@ export default function App() {
   }, [me, selectedUnitId]);
 
   const leaveMatchToMenu = () => {
+    activeMatchIdRef.current = null;
     socketRef.current?.emit('game:leave');
     setGame(null);
     setScoutId(null);
     setSelectedUnitId(null);
     setHoveredTrait(null);
+    setDragUnit(null);
+    setIsOverSell(false);
   };
 
   if (authLoading) {
@@ -520,9 +531,21 @@ export default function App() {
           </div>
         )}
 
-        {/* Drag-down-to-sell overlay */}
-        {dragUnit && (
-          <div className={`sell-drop-zone ${isOverSell ? 'active' : ''}`}>
+        {/* Eliminated Banner — lets defeated players return cleanly to the main menu anytime! */}
+        {me.eliminated && game.phase !== 'finished' && (
+          <div className="eliminated-banner">
+            <span className="font-display" style={{ fontWeight: 700, color: 'var(--gold-bright)' }}>
+              ☠️ Has caído · Puesto #{me.placement ?? '?'}
+            </span>
+            <button className="btn btn-primary" style={{ padding: '5px 12px', fontSize: 12 }} onClick={leaveMatchToMenu}>
+              Volver al Menú
+            </button>
+          </div>
+        )}
+
+        {/* Drag-down-to-sell overlay (only takes over bottom when dragging into sell zone!) */}
+        {dragUnit && isOverSell && (
+          <div className="sell-drop-zone active">
             <span>🗑️</span>
             <span>
               Suelta aquí para vender <strong>{UNITS[dragUnit.defId].name}</strong> (+
@@ -532,7 +555,7 @@ export default function App() {
         )}
 
         {/* Bottom Compact Shop + TFT XP Bar */}
-        {!dragUnit && (
+        {!(dragUnit && isOverSell) && (
           <div className="hud-bottom panel panel-gold">
             <div className="shop-controls">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
@@ -734,29 +757,38 @@ export default function App() {
                 <div
                   style={{
                     padding: 16,
-                    borderRadius: 12,
-                    background: 'rgba(14,165,233,0.12)',
-                    border: '1px solid rgba(56,189,248,0.45)',
+                    borderRadius: 5,
+                    background: 'rgba(201,154,58,0.12)',
+                    border: '1px solid rgba(218,175,78,0.55)',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 10,
                     textAlign: 'center',
                   }}
                 >
-                  <div style={{ fontSize: 22, fontWeight: 800, color: '#7dd3fc' }}>
-                    {queueStatus.playersFound} / {queueStatus.maxPlayers} Jugadores
+                  <div className="font-display" style={{ fontSize: 20, fontWeight: 800, color: 'var(--gold-bright)' }}>
+                    {queueStatus.playersFound} / {queueStatus.maxPlayers} Invocadores
                   </div>
-                  <div style={{ fontSize: 14 }}>
-                    Rellenando con bots en <strong>{queueStatus.secondsRemaining}s</strong>
+                  <div style={{ fontSize: 15 }}>
+                    Completando huestes con bots en <strong>{queueStatus.secondsRemaining}s</strong>
                   </div>
                   <button className="btn btn-danger" onClick={() => socketRef.current?.emit('queue:leave')}>
                     Cancelar búsqueda
                   </button>
                 </div>
               ) : (
-                <button className="btn btn-primary" style={{ padding: 14, fontSize: 15 }} onClick={() => socketRef.current?.emit('queue:join')}>
-                  ⚡ Buscar Partida
-                </button>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <button className="btn btn-primary" style={{ padding: 13, fontSize: 14 }} onClick={() => socketRef.current?.emit('queue:join')}>
+                    ⚡ Buscar Partida (8 Jugadores)
+                  </button>
+                  <button
+                    className="btn btn-emerald"
+                    style={{ padding: 12, fontSize: 13 }}
+                    onClick={() => socketRef.current?.emit('solo:start')}
+                  >
+                    🤖 Jugar Ahora vs 7 Bots
+                  </button>
+                </div>
               )}
             </div>
 
