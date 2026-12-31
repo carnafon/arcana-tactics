@@ -3,6 +3,7 @@ dist/
 server/dist/
 client/dist/
 .env
+google.txt
 *.log
 .DS_Store
 Thumbs.db

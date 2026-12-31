@@ -30,6 +30,7 @@ interface Props {
     col?: number;
   }) => void;
   onSellUnit: (instanceId: string) => void;
+  onDragSellState?: (unit: OwnedUnit | null, isOverSell: boolean) => void;
 }
 
 interface OverheadItem {
@@ -62,14 +63,119 @@ const BOARD_H = BOARD_ROWS_TOTAL * TILE_SIZE;
 function gridToWorld(row: number, col: number): THREE.Vector3 {
   const x = (col - (BOARD_COLS - 1) / 2) * TILE_SIZE;
   const z = (row - (BOARD_ROWS_TOTAL - 1) / 2) * TILE_SIZE;
-  return new THREE.Vector3(x, 0.08, z);
+  return new THREE.Vector3(x, 0.1, z);
 }
 
 function benchToWorld(benchIndex: number): THREE.Vector3 {
-  const spacing = 1.06;
+  const spacing = 1.08;
   const x = (benchIndex - (BENCH_SIZE - 1) / 2) * spacing;
-  const z = BOARD_H / 2 + 1.35;
-  return new THREE.Vector3(x, 0.08, z);
+  const z = BOARD_H / 2 + 1.18;
+  return new THREE.Vector3(x, 0.1, z);
+}
+
+/** Generate procedural weathered medieval stone / moss canvas textures */
+function createStoneTexture(baseHex: string, tintHex: string, mossy = false): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, size, size);
+
+  // Stone grain & speckles
+  for (let i = 0; i < 2400; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const r = Math.random() * 3.5 + 0.5;
+    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.09)';
+    ctx.fillRect(x, y, r, r);
+  }
+
+  // Flagstone mortar lines
+  ctx.strokeStyle = 'rgba(0,0,0,0.38)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, size - 8, size - 8);
+  ctx.strokeStyle = tintHex;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(8, 8, size - 16, size - 16);
+
+  // Hairline cracks
+  ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(40, 12);
+  ctx.lineTo(75, 58);
+  ctx.lineTo(118, 66);
+  ctx.moveTo(210, 240);
+  ctx.lineTo(175, 195);
+  ctx.stroke();
+
+  if (mossy) {
+    for (let i = 0; i < 16; i++) {
+      const mx = Math.random() < 0.5 ? Math.random() * 28 : size - Math.random() * 28;
+      const my = Math.random() * size;
+      const g = ctx.createRadialGradient(mx, my, 2, mx, my, 22);
+      g.addColorStop(0, 'rgba(65, 110, 48, 0.38)');
+      g.addColorStop(1, 'rgba(65, 110, 48, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(mx - 24, my - 24, 48, 48);
+    }
+  }
+
+  const bc = document.createElement('canvas');
+  bc.width = size;
+  bc.height = size;
+  const bctx = bc.getContext('2d')!;
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 2000; i++) {
+    const v = Math.floor(90 + Math.random() * 80);
+    bctx.fillStyle = `rgb(${v},${v},${v})`;
+    bctx.fillRect(Math.random() * size, Math.random() * size, 3, 3);
+  }
+  bctx.strokeStyle = '#202020';
+  bctx.lineWidth = 5;
+  bctx.strokeRect(4, 4, size - 8, size - 8);
+
+  const map = new THREE.CanvasTexture(c);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  const bumpMap = new THREE.CanvasTexture(bc);
+  bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+  return { map, bumpMap };
+}
+
+function createMedievalGroundTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#1e2c1d';
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 6500; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const r = Math.random() * 6 + 1;
+    const shade = Math.random();
+    ctx.fillStyle =
+      shade < 0.45
+        ? 'rgba(34, 54, 30, 0.35)'
+        : shade < 0.78
+        ? 'rgba(52, 66, 36, 0.28)'
+        : 'rgba(68, 56, 38, 0.22)';
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(8, 8);
+  return tex;
 }
 
 export const BattleBoard3D: React.FC<Props> = ({
@@ -82,143 +188,212 @@ export const BattleBoard3D: React.FC<Props> = ({
   onSelectUnit,
   onMoveUnit,
   onSellUnit,
+  onDragSellState,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const [overheads, setOverheads] = useState<OverheadItem[]>([]);
   const [floaters, setFloaters] = useState<FloatingBadge[]>([]);
 
-  // Mutable refs for the Three.js loop
-  const stateRef = useRef({
-    phase,
-    boardUnits,
-    benchUnits,
-    combat,
-    scouting,
-    selectedUnitId,
-  });
+  const stateRef = useRef({ phase, boardUnits, benchUnits, combat, scouting, selectedUnitId });
   stateRef.current = { phase, boardUnits, benchUnits, combat, scouting, selectedUnitId };
 
-  const callbacksRef = useRef({ onSelectUnit, onMoveUnit, onSellUnit });
-  callbacksRef.current = { onSelectUnit, onMoveUnit, onSellUnit };
+  const callbacksRef = useRef({ onSelectUnit, onMoveUnit, onSellUnit, onDragSellState });
+  callbacksRef.current = { onSelectUnit, onMoveUnit, onSellUnit, onDragSellState };
 
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x090e1c, 0.025);
+    scene.background = new THREE.Color(0x0c1320);
+    scene.fog = new THREE.FogExp2(0x101826, 0.022);
 
-    const camera = new THREE.PerspectiveCamera(42, container.clientWidth / container.clientHeight, 0.1, 100);
+    const camera = new THREE.PerspectiveCamera(38, container.clientWidth / container.clientHeight, 0.1, 140);
+    // Framed higher and tilted so the ENTIRE bench sits cleanly ABOVE the shop panel!
     const updateCamera = () => {
       const w = container.clientWidth;
       const h = container.clientHeight;
       const aspect = w / Math.max(1, h);
       camera.aspect = aspect;
       if (aspect < 0.85) {
-        camera.position.set(0, 14.5, 13.8);
-      } else if (aspect < 1.2) {
-        camera.position.set(0, 12.2, 12.2);
+        camera.position.set(0, 17.5, 14.5);
+        camera.lookAt(0, 0, 2.55);
+      } else if (aspect < 1.25) {
+        camera.position.set(0, 14.8, 12.6);
+        camera.lookAt(0, 0, 2.35);
       } else {
-        camera.position.set(0, 10.6, 10.8);
+        camera.position.set(0, 13.4, 12.0);
+        camera.lookAt(0, 0, 2.2);
       }
-      camera.lookAt(0, 0, 0.9);
       camera.updateProjectionMatrix();
     };
     updateCamera();
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
     container.appendChild(renderer.domElement);
 
-    // Lighting
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e1b4b, 1.05);
+    // Medieval twilight + sunlight lighting
+    const hemi = new THREE.HemisphereLight(0xcfe4ff, 0x2d3a24, 0.95);
     scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(0xfff4d6, 1.65);
-    key.position.set(8, 16, 10);
-    key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
-    key.shadow.camera.near = 1;
-    key.shadow.camera.far = 40;
-    key.shadow.camera.left = -10;
-    key.shadow.camera.right = 10;
-    key.shadow.camera.top = 10;
-    key.shadow.camera.bottom = -10;
-    scene.add(key);
+    const sun = new THREE.DirectionalLight(0xffe9c2, 1.9);
+    sun.position.set(9, 18, 11);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.near = 2;
+    sun.shadow.camera.far = 48;
+    sun.shadow.camera.left = -12;
+    sun.shadow.camera.right = 12;
+    sun.shadow.camera.top = 12;
+    sun.shadow.camera.bottom = -12;
+    sun.shadow.bias = -0.0005;
+    scene.add(sun);
 
-    const rim = new THREE.DirectionalLight(0x38bdf8, 0.75);
-    rim.position.set(-9, 7, -8);
-    scene.add(rim);
+    const coolRim = new THREE.DirectionalLight(0x6ea8fe, 0.72);
+    coolRim.position.set(-10, 8, -9);
+    scene.add(coolRim);
 
-    // Arena Base Slab
-    const slab = new THREE.Mesh(
-      new THREE.BoxGeometry(BOARD_W + 2.4, 0.7, BOARD_H + 3.8),
-      new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.7, metalness: 0.28 })
+    // Surrounding Medieval Grass/Earth Courtyard Ground
+    const groundTex = createMedievalGroundTexture();
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(80, 80),
+      new THREE.MeshStandardMaterial({ map: groundTex, roughness: 0.95, metalness: 0.02 })
     );
-    slab.position.set(0, -0.36, 0.6);
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -0.78;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    // Raised Stone Castle Courtyard Platform
+    const wallStone = createStoneTexture('#36393f', 'rgba(180,175,160,0.18)', true);
+    const slabMat = new THREE.MeshStandardMaterial({
+      map: wallStone.map,
+      bumpMap: wallStone.bumpMap,
+      bumpScale: 0.05,
+      roughness: 0.88,
+      metalness: 0.08,
+    });
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(BOARD_W + 2.8, 0.82, BOARD_H + 4.1), slabMat);
+    slab.position.set(0, -0.4, 0.6);
     slab.receiveShadow = true;
+    slab.castShadow = true;
     scene.add(slab);
 
-    const goldRim = new THREE.Mesh(
-      new THREE.BoxGeometry(BOARD_W + 0.35, 0.08, BOARD_H + 0.35),
-      new THREE.MeshStandardMaterial({ color: 0xd99b26, roughness: 0.35, metalness: 0.75 })
-    );
-    goldRim.position.set(0, 0.01, 0);
-    scene.add(goldRim);
+    // Castle Rampart Border Stones / Battlements
+    const parapetMat = new THREE.MeshStandardMaterial({
+      map: wallStone.map,
+      bumpMap: wallStone.bumpMap,
+      bumpScale: 0.06,
+      roughness: 0.84,
+      color: 0x6b7280,
+    });
+    for (let side of [-1, 1]) {
+      const sideWall = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.45, BOARD_H + 2.6), parapetMat);
+      sideWall.position.set(side * (BOARD_W / 2 + 1.0), 0.16, 0.1);
+      sideWall.castShadow = true;
+      sideWall.receiveShadow = true;
+      scene.add(sideWall);
+    }
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(BOARD_W + 2.4, 0.55, 0.5), parapetMat);
+    backWall.position.set(0, 0.2, -(BOARD_H / 2 + 1.15));
+    backWall.castShadow = true;
+    backWall.receiveShadow = true;
+    scene.add(backWall);
 
-    // Interactive Tiles
+    // Corner Medieval Braziers with flickering firelights
+    const fireLights: THREE.PointLight[] = [];
+    const fireMeshes: THREE.Mesh[] = [];
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x1f2937, metalness: 0.8, roughness: 0.35 });
+    const flameMat = new THREE.MeshBasicMaterial({ color: 0xff8c2b });
+    const brazierPos: Array<[number, number]> = [
+      [-(BOARD_W / 2 + 1.0), -(BOARD_H / 2 + 1.1)],
+      [BOARD_W / 2 + 1.0, -(BOARD_H / 2 + 1.1)],
+      [-(BOARD_W / 2 + 1.0), BOARD_H / 2 + 1.2],
+      [BOARD_W / 2 + 1.0, BOARD_H / 2 + 1.2],
+    ];
+    for (const [bx, bz] of brazierPos) {
+      const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 0.85, 8), parapetMat);
+      ped.position.set(bx, 0.35, bz);
+      ped.castShadow = true;
+      scene.add(ped);
+      const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.18, 0.24, 10), ironMat);
+      bowl.position.set(bx, 0.85, bz);
+      scene.add(bowl);
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.20, 0.52, 8), flameMat);
+      flame.position.set(bx, 1.18, bz);
+      scene.add(flame);
+      fireMeshes.push(flame);
+      const pt = new THREE.PointLight(0xff8c2b, 2.2, 8.5, 1.6);
+      pt.position.set(bx, 1.45, bz);
+      scene.add(pt);
+      fireLights.push(pt);
+    }
+
+    // Medieval Flagstone Battlefield Tiles
+    const homeLight = createStoneTexture('#3e4652', 'rgba(130,175,235,0.28)', true);
+    const homeDark = createStoneTexture('#2f3742', 'rgba(90,130,190,0.25)', false);
+    const awayLight = createStoneTexture('#4a3c3c', 'rgba(215,120,110,0.24)', true);
+    const awayDark = createStoneTexture('#3a2e2e', 'rgba(175,90,85,0.22)', false);
+
     const pickTargets: THREE.Mesh[] = [];
     const boardTiles = new Map<string, THREE.Mesh>();
-    const benchTiles = new Map<number, THREE.Mesh>();
+    const tileGeo = new THREE.BoxGeometry(TILE_SIZE - 0.06, 0.11, TILE_SIZE - 0.06);
 
-    const tileGeo = new THREE.BoxGeometry(TILE_SIZE - 0.08, 0.08, TILE_SIZE - 0.08);
     for (let r = 0; r < BOARD_ROWS_TOTAL; r++) {
       for (let c = 0; c < BOARD_COLS; c++) {
         const isDark = (r + c) % 2 === 0;
         const isEnemy = r < BOARD_ROWS_PER_PLAYER;
-        const baseColor = isEnemy
-          ? isDark ? 0x26172a : 0x311e33
-          : isDark ? 0x17243d : 0x1e3050;
+        const texSet = isEnemy ? (isDark ? awayDark : awayLight) : (isDark ? homeDark : homeLight);
         const mat = new THREE.MeshStandardMaterial({
-          color: baseColor,
-          roughness: 0.65,
-          metalness: 0.15,
+          map: texSet.map,
+          bumpMap: texSet.bumpMap,
+          bumpScale: 0.045,
+          roughness: 0.82,
+          metalness: 0.06,
         });
         const tile = new THREE.Mesh(tileGeo, mat);
         const pos = gridToWorld(r, c);
-        tile.position.set(pos.x, 0.04, pos.z);
+        tile.position.set(pos.x, 0.055, pos.z);
         tile.receiveShadow = true;
-        tile.userData = { kind: 'board', row: r, col: c, baseColor };
+        tile.userData = { kind: 'board', row: r, col: c };
         scene.add(tile);
         pickTargets.push(tile);
         boardTiles.set(`${r},${c}`, tile);
       }
     }
 
-    // Center divider rune strip
+    // Gilded battlefront divider line
     const divider = new THREE.Mesh(
-      new THREE.BoxGeometry(BOARD_W + 0.1, 0.095, 0.06),
-      new THREE.MeshBasicMaterial({ color: 0xf5c156, transparent: true, opacity: 0.65 })
+      new THREE.BoxGeometry(BOARD_W + 0.1, 0.125, 0.07),
+      new THREE.MeshStandardMaterial({ color: 0xd99b26, metalness: 0.85, roughness: 0.28 })
     );
-    divider.position.set(0, 0.05, 0);
+    divider.position.set(0, 0.06, 0);
     scene.add(divider);
 
-    // Bench slots
-    const benchGeo = new THREE.BoxGeometry(0.96, 0.1, 0.96);
+    // Bench Stone Pedestals (all 9 clearly raised and framed!)
+    const benchTex = createStoneTexture('#363b47', 'rgba(245,193,86,0.38)', false);
+    const benchGeo = new THREE.BoxGeometry(0.98, 0.14, 0.98);
     for (let i = 0; i < BENCH_SIZE; i++) {
-      const baseColor = 0x1e293b;
-      const mat = new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.6, metalness: 0.25 });
+      const mat = new THREE.MeshStandardMaterial({
+        map: benchTex.map,
+        bumpMap: benchTex.bumpMap,
+        bumpScale: 0.04,
+        roughness: 0.78,
+        metalness: 0.14,
+      });
       const bTile = new THREE.Mesh(benchGeo, mat);
       const pos = benchToWorld(i);
-      bTile.position.set(pos.x, 0.04, pos.z);
+      bTile.position.set(pos.x, 0.06, pos.z);
       bTile.receiveShadow = true;
-      bTile.userData = { kind: 'bench', benchIndex: i, baseColor };
+      bTile.userData = { kind: 'bench', benchIndex: i };
       scene.add(bTile);
       pickTargets.push(bTile);
-      benchTiles.set(i, bTile);
     }
 
     // Model Cache (GLB from Blender!)
@@ -245,11 +420,8 @@ export const BattleBoard3D: React.FC<Props> = ({
       modelPromises.set(defId, p);
       return p;
     }
-
-    // Preload all 16 models in the background
     Object.keys(UNITS).forEach((id) => getModel(id));
 
-    // Active Unit Meshes
     interface ActiveMesh {
       id: string;
       defId: string;
@@ -281,14 +453,13 @@ export const BattleBoard3D: React.FC<Props> = ({
       const scale = star === 3 ? 1.32 : star === 2 ? 1.15 : 1.0;
       const ringColor = team === 'away' ? 0xf87171 : star === 3 ? 0xfacc15 : star === 2 ? 0xe2e8f0 : 0x38bdf8;
       const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.42, 0.50, 24),
+        new THREE.RingGeometry(0.43, 0.52, 24),
         new THREE.MeshBasicMaterial({ color: ringColor, side: THREE.DoubleSide, transparent: true, opacity: 0.78 })
       );
       ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.03;
+      ring.position.y = 0.035;
       group.add(ring);
 
-      // Placeholder capsule until GLB resolves
       const def = UNITS[defId as keyof typeof UNITS];
       const placeholder = new THREE.Mesh(
         new THREE.CylinderGeometry(0.24, 0.30, 0.75, 10),
@@ -303,7 +474,7 @@ export const BattleBoard3D: React.FC<Props> = ({
         const ph = group.getObjectByName('placeholder');
         if (ph) group.remove(ph);
         const clone = proto.clone(true);
-        clone.scale.setScalar(scale * 0.96);
+        clone.scale.setScalar(scale * 0.98);
         clone.traverse((child: any) => {
           if (child.isMesh) {
             child.castShadow = true;
@@ -330,29 +501,23 @@ export const BattleBoard3D: React.FC<Props> = ({
       };
     }
 
-    // Combat Playback State
+    // Combat playback state
     let activeCombatKey = '';
     let combatStartMs = 0;
     let nextEventIdx = 0;
-    let simUnits = new Map<string, CombatUnitState>();
+    const simUnits = new Map<string, CombatUnitState>();
     let localFloaters: Array<{ id: string; world: THREE.Vector3; text: string; color: string; born: number }> = [];
 
     function syncPrepMeshes() {
       const { boardUnits: bUnits, benchUnits: bnUnits } = stateRef.current;
       const desired = new Set<string>();
-
       const all: Array<{ u: OwnedUnit; pos: THREE.Vector3 }> = [];
       for (const u of bUnits) {
-        if (u.row !== undefined && u.col !== undefined) {
-          all.push({ u, pos: gridToWorld(4 + u.row, u.col) });
-        }
+        if (u.row !== undefined && u.col !== undefined) all.push({ u, pos: gridToWorld(4 + u.row, u.col) });
       }
       for (const u of bnUnits) {
-        if (u.benchIndex !== undefined) {
-          all.push({ u, pos: benchToWorld(u.benchIndex) });
-        }
+        if (u.benchIndex !== undefined) all.push({ u, pos: benchToWorld(u.benchIndex) });
       }
-
       for (const { u, pos } of all) {
         desired.add(u.instanceId);
         const existing = meshes.get(u.instanceId);
@@ -368,7 +533,6 @@ export const BattleBoard3D: React.FC<Props> = ({
           existing.group.visible = true;
         }
       }
-
       for (const [id, m] of meshes.entries()) {
         if (!desired.has(id)) {
           unitsGroup.remove(m.group);
@@ -385,18 +549,14 @@ export const BattleBoard3D: React.FC<Props> = ({
       combatStartMs = performance.now();
       localFloaters = [];
 
-      // Keep bench units visible during combat
       for (const u of stateRef.current.benchUnits) {
         if (u.benchIndex !== undefined) {
-          const pos = benchToWorld(u.benchIndex);
-          meshes.set(u.instanceId, createUnitMesh(u.instanceId, u.defId, u.star, 'home', pos));
+          meshes.set(u.instanceId, createUnitMesh(u.instanceId, u.defId, u.star, 'home', benchToWorld(u.benchIndex)));
         }
       }
-
       for (const cu of combatSnap.units) {
         simUnits.set(cu.instanceId, { ...cu });
-        const pos = gridToWorld(cu.row, cu.col);
-        meshes.set(cu.instanceId, createUnitMesh(cu.instanceId, cu.defId, cu.star, cu.team, pos));
+        meshes.set(cu.instanceId, createUnitMesh(cu.instanceId, cu.defId, cu.star, cu.team, gridToWorld(cu.row, cu.col)));
       }
     }
 
@@ -416,10 +576,7 @@ export const BattleBoard3D: React.FC<Props> = ({
         actorMesh.lungeTime = 0.18;
         if (actorSim) actorSim.mana = Math.min(actorSim.manaMax, actorSim.mana + 12);
         if (ev.value) {
-          if (targetSim.shield > 0) {
-            const abs = Math.min(targetSim.shield, ev.value);
-            targetSim.shield -= abs;
-          }
+          if (targetSim.shield > 0) targetSim.shield = Math.max(0, targetSim.shield - ev.value);
           targetSim.hp = Math.max(0, targetSim.hp - ev.value);
           targetSim.mana = Math.min(targetSim.manaMax, targetSim.mana + 6);
           localFloaters.push({
@@ -440,9 +597,7 @@ export const BattleBoard3D: React.FC<Props> = ({
           born: performance.now(),
         });
         if (actorSim) actorSim.mana = 0;
-        if (targetSim && ev.value) {
-          targetSim.hp = Math.max(0, targetSim.hp - ev.value);
-        }
+        if (targetSim && ev.value) targetSim.hp = Math.max(0, targetSim.hp - ev.value);
       } else if (ev.type === 'heal' && targetSim && targetMesh && ev.value) {
         targetSim.hp = Math.min(targetSim.maxHp, targetSim.hp + ev.value);
         localFloaters.push({
@@ -460,78 +615,122 @@ export const BattleBoard3D: React.FC<Props> = ({
       }
     }
 
-    // Raycasting for mouse & touch selection/placement
+    // === MOUSE & TOUCH CLICK + DRAG-TO-MOVE & DRAG-DOWN-TO-SELL ===
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
+    let draggingUnit: OwnedUnit | null = null;
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let isDraggingMoved = false;
 
-    function handlePointerDown(e: PointerEvent) {
-      if (stateRef.current.scouting) return;
+    const getSellZoneY = () => window.innerHeight - 135;
+
+    function pickTile(clientX: number, clientY: number) {
       const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
-
       const hits = raycaster.intersectObjects(pickTargets, false);
-      if (hits.length === 0) {
+      return hits.length > 0 ? hits[0].object.userData : null;
+    }
+
+    function findOwnedAtTile(data: any): OwnedUnit | undefined {
+      if (!data) return undefined;
+      if (data.kind === 'bench') return stateRef.current.benchUnits.find((u) => u.benchIndex === data.benchIndex);
+      if (data.kind === 'board' && data.row >= BOARD_ROWS_PER_PLAYER) {
+        return stateRef.current.boardUnits.find(
+          (u) => u.row === data.row - BOARD_ROWS_PER_PLAYER && u.col === data.col
+        );
+      }
+      return undefined;
+    }
+
+    function onPointerDown(e: PointerEvent) {
+      if (stateRef.current.scouting) return;
+      const data = pickTile(e.clientX, e.clientY);
+      const occupant = findOwnedAtTile(data);
+
+      if (e.button === 2 && occupant) {
+        callbacksRef.current.onSellUnit(occupant.instanceId);
         callbacksRef.current.onSelectUnit(null);
         return;
       }
 
-      const data = hits[0].object.userData;
-      const selId = stateRef.current.selectedUnitId;
+      if (occupant && (stateRef.current.phase === 'prep' || occupant.location === 'bench')) {
+        draggingUnit = occupant;
+        dragStartX = e.clientX;
+        dragStartY = e.clientY;
+        isDraggingMoved = false;
+        callbacksRef.current.onSelectUnit(occupant.instanceId);
+        return;
+      }
 
-      if (data.kind === 'bench') {
-        const idx = data.benchIndex as number;
-        const occupant = stateRef.current.benchUnits.find((u) => u.benchIndex === idx);
-        if (selId && selId !== occupant?.instanceId) {
-          callbacksRef.current.onMoveUnit({ instanceId: selId, toLocation: 'bench', benchIndex: idx });
-          callbacksRef.current.onSelectUnit(null);
-        } else if (occupant) {
-          if (e.button === 2) {
-            callbacksRef.current.onSellUnit(occupant.instanceId);
-            callbacksRef.current.onSelectUnit(null);
-          } else {
-            callbacksRef.current.onSelectUnit(selId === occupant.instanceId ? null : occupant.instanceId);
-          }
-        } else {
-          callbacksRef.current.onSelectUnit(null);
+      // Click-to-place if a unit was already selected
+      const selId = stateRef.current.selectedUnitId;
+      if (selId && data) {
+        if (data.kind === 'bench') {
+          callbacksRef.current.onMoveUnit({ instanceId: selId, toLocation: 'bench', benchIndex: data.benchIndex });
+        } else if (data.kind === 'board' && data.row >= BOARD_ROWS_PER_PLAYER && stateRef.current.phase === 'prep') {
+          callbacksRef.current.onMoveUnit({
+            instanceId: selId,
+            toLocation: 'board',
+            row: data.row - BOARD_ROWS_PER_PLAYER,
+            col: data.col,
+          });
         }
-      } else if (data.kind === 'board') {
-        const globalRow = data.row as number;
-        const col = data.col as number;
-        if (globalRow < BOARD_ROWS_PER_PLAYER) {
+        callbacksRef.current.onSelectUnit(null);
+      } else {
+        callbacksRef.current.onSelectUnit(null);
+      }
+    }
+
+    function onPointerMove(e: PointerEvent) {
+      if (!draggingUnit) return;
+      const dist = Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY);
+      if (dist > 10) isDraggingMoved = true;
+      if (isDraggingMoved) {
+        const overSell = e.clientY >= getSellZoneY();
+        callbacksRef.current.onDragSellState?.(draggingUnit, overSell);
+      }
+    }
+
+    function onPointerUp(e: PointerEvent) {
+      if (!draggingUnit) return;
+      const unit = draggingUnit;
+      const moved = isDraggingMoved;
+      draggingUnit = null;
+      isDraggingMoved = false;
+      callbacksRef.current.onDragSellState?.(null, false);
+
+      if (!moved) return; // keep selected for tap-to-place!
+
+      if (e.clientY >= getSellZoneY()) {
+        callbacksRef.current.onSellUnit(unit.instanceId);
+        callbacksRef.current.onSelectUnit(null);
+        return;
+      }
+
+      const data = pickTile(e.clientX, e.clientY);
+      if (data) {
+        if (data.kind === 'bench') {
+          callbacksRef.current.onMoveUnit({ instanceId: unit.instanceId, toLocation: 'bench', benchIndex: data.benchIndex });
           callbacksRef.current.onSelectUnit(null);
-          return;
-        }
-        const localRow = globalRow - BOARD_ROWS_PER_PLAYER;
-        const occupant = stateRef.current.boardUnits.find((u) => u.row === localRow && u.col === col);
-        if (stateRef.current.phase === 'prep') {
-          if (selId && selId !== occupant?.instanceId) {
-            callbacksRef.current.onMoveUnit({
-              instanceId: selId,
-              toLocation: 'board',
-              row: localRow,
-              col,
-            });
-            callbacksRef.current.onSelectUnit(null);
-          } else if (occupant) {
-            if (e.button === 2) {
-              callbacksRef.current.onSellUnit(occupant.instanceId);
-              callbacksRef.current.onSelectUnit(null);
-            } else {
-              callbacksRef.current.onSelectUnit(selId === occupant.instanceId ? null : occupant.instanceId);
-            }
-          } else {
-            callbacksRef.current.onSelectUnit(null);
-          }
-        } else if (occupant) {
-          callbacksRef.current.onSelectUnit(occupant.instanceId);
+        } else if (data.kind === 'board' && data.row >= BOARD_ROWS_PER_PLAYER && stateRef.current.phase === 'prep') {
+          callbacksRef.current.onMoveUnit({
+            instanceId: unit.instanceId,
+            toLocation: 'board',
+            row: data.row - BOARD_ROWS_PER_PLAYER,
+            col: data.col,
+          });
+          callbacksRef.current.onSelectUnit(null);
         }
       }
     }
 
     const preventContext = (e: MouseEvent) => e.preventDefault();
-    renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('contextmenu', preventContext);
 
     const onResize = () => {
@@ -550,6 +749,13 @@ export const BattleBoard3D: React.FC<Props> = ({
       animId = requestAnimationFrame(animate);
       const { phase: curPhase, combat: curCombat, selectedUnitId: selId } = stateRef.current;
 
+      // Flickering medieval braziers
+      for (let i = 0; i < fireLights.length; i++) {
+        const flick = 2.0 + Math.sin(now * 0.011 + i * 2.1) * 0.35 + Math.cos(now * 0.019 + i) * 0.2;
+        fireLights[i].intensity = flick;
+        fireMeshes[i].scale.set(1, 0.9 + Math.sin(now * 0.015 + i) * 0.16, 1);
+      }
+
       if (curPhase === 'combat' && curCombat && !stateRef.current.scouting) {
         const key = `${curCombat.homePlayerId}_${curCombat.awayPlayerId}_${curCombat.events.length}`;
         if (activeCombatKey !== key) {
@@ -566,20 +772,18 @@ export const BattleBoard3D: React.FC<Props> = ({
         syncPrepMeshes();
       }
 
-      // Highlight player tiles when a unit is selected
       for (const [k, tile] of boardTiles.entries()) {
         const [gr] = k.split(',').map(Number);
         const mat = tile.material as THREE.MeshStandardMaterial;
         if (selId && gr >= BOARD_ROWS_PER_PLAYER && curPhase === 'prep' && !stateRef.current.scouting) {
           mat.emissive.setHex(0x1d4ed8);
-          mat.emissiveIntensity = 0.25;
+          mat.emissiveIntensity = 0.24;
         } else {
           mat.emissive.setHex(0x000000);
           mat.emissiveIntensity = 0;
         }
       }
 
-      // Update meshes
       for (const [, m] of meshes.entries()) {
         if (!m.alive) {
           m.group.scale.lerp(new THREE.Vector3(0.01, 0.01, 0.01), 0.14);
@@ -591,9 +795,7 @@ export const BattleBoard3D: React.FC<Props> = ({
           m.lungeTime -= 0.016;
           m.group.position.addScaledVector(m.lungeOffset, Math.max(0, m.lungeTime / 0.18));
         }
-        // Subtle idle float
-        const bob = Math.sin(now * 0.003 + m.targetPos.x) * 0.025;
-        m.group.position.y = m.targetPos.y + bob;
+        m.group.position.y = m.targetPos.y + Math.sin(now * 0.003 + m.targetPos.x) * 0.025;
 
         const ringMat = m.ring.material as THREE.MeshBasicMaterial;
         if (m.id === selId) {
@@ -611,7 +813,6 @@ export const BattleBoard3D: React.FC<Props> = ({
 
       renderer.render(scene, camera);
 
-      // Push 2D overhead HP/mana bars at ~20Hz for smooth mobile performance
       if (now - lastOverlayPush > 48) {
         lastOverlayPush = now;
         const w = container.clientWidth;
@@ -620,16 +821,14 @@ export const BattleBoard3D: React.FC<Props> = ({
         for (const [, m] of meshes.entries()) {
           if (!m.alive || !m.group.visible) continue;
           const sim = simUnits.get(m.id);
-          if (curPhase === 'combat' && curCombat && !sim) continue; // skip bench bars during combat focus
+          if (curPhase === 'combat' && curCombat && !sim) continue;
           projVec.copy(m.group.position).add(new THREE.Vector3(0, 1.48, 0)).project(camera);
           if (projVec.z > 1) continue;
-          const x = (projVec.x * 0.5 + 0.5) * w;
-          const y = (-projVec.y * 0.5 + 0.5) * h;
           const def = UNITS[m.defId as keyof typeof UNITS];
           items.push({
             id: m.id,
-            x,
-            y,
+            x: (projVec.x * 0.5 + 0.5) * w,
+            y: (-projVec.y * 0.5 + 0.5) * h,
             hp: sim ? sim.hp : def.stats.hp,
             maxHp: sim ? sim.maxHp : def.stats.hp,
             shield: sim ? sim.shield : 0,
@@ -644,18 +843,19 @@ export const BattleBoard3D: React.FC<Props> = ({
         setOverheads(items);
 
         localFloaters = localFloaters.filter((f) => now - f.born < 950);
-        const fItems: FloatingBadge[] = localFloaters.map((f) => {
-          const age = (now - f.born) / 950;
-          projVec.copy(f.world).add(new THREE.Vector3(0, age * 0.9, 0)).project(camera);
-          return {
-            id: f.id,
-            x: (projVec.x * 0.5 + 0.5) * w,
-            y: (-projVec.y * 0.5 + 0.5) * h,
-            text: f.text,
-            color: f.color,
-          };
-        });
-        setFloaters(fItems);
+        setFloaters(
+          localFloaters.map((f) => {
+            const age = (now - f.born) / 950;
+            projVec.copy(f.world).add(new THREE.Vector3(0, age * 0.9, 0)).project(camera);
+            return {
+              id: f.id,
+              x: (projVec.x * 0.5 + 0.5) * w,
+              y: (-projVec.y * 0.5 + 0.5) * h,
+              text: f.text,
+              color: f.color,
+            };
+          })
+        );
       }
     };
 
@@ -664,12 +864,12 @@ export const BattleBoard3D: React.FC<Props> = ({
     return () => {
       cancelAnimationFrame(animId);
       window.removeEventListener('resize', onResize);
-      renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('contextmenu', preventContext);
       renderer.dispose();
-      if (renderer.domElement.parentNode === container) {
-        container.removeChild(renderer.domElement);
-      }
+      if (renderer.domElement.parentNode === container) container.removeChild(renderer.domElement);
     };
   }, []);
 
@@ -690,10 +890,7 @@ export const BattleBoard3D: React.FC<Props> = ({
               <div className="overhead-hp">
                 <div
                   className="overhead-hp-fill"
-                  style={{
-                    width: `${hpPct}%`,
-                    background: it.team === 'away' ? '#ef4444' : '#22c55e',
-                  }}
+                  style={{ width: `${hpPct}%`, background: it.team === 'away' ? '#ef4444' : '#22c55e' }}
                 />
               </div>
               {phase === 'combat' && (

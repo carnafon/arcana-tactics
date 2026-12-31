@@ -6,9 +6,12 @@ import {
   getTierInfo,
   getUnitSellValue,
   MATCHMAKING_WAIT_SECONDS,
+  OwnedUnit,
   QueueStatus,
   RANK_TIERS,
   RoomState,
+  SHOP_ODDS,
+  TraitId,
   TRAITS,
   UNIT_LIST,
   UNITS,
@@ -23,6 +26,7 @@ declare global {
 }
 
 const TOKEN_KEY = 'arcana_token';
+const COST_COLORS = ['#94a3b8', '#4ade80', '#60a5fa', '#c084fc', '#fbbf24'];
 
 type MenuTab = 'play' | 'leaderboard' | 'codex' | 'ranks';
 
@@ -53,6 +57,9 @@ export default function App() {
   const [game, setGame] = useState<GameSnapshot | null>(null);
   const [scoutId, setScoutId] = useState<string | null>(null);
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
+  const [hoveredTrait, setHoveredTrait] = useState<TraitId | null>(null);
+  const [dragUnit, setDragUnit] = useState<OwnedUnit | null>(null);
+  const [isOverSell, setIsOverSell] = useState(false);
   const [nowMs, setNowMs] = useState(Date.now());
   const [installPrompt, setInstallPrompt] = useState<any>(null);
 
@@ -64,7 +71,6 @@ export default function App() {
     setTimeout(() => setToast((t) => (t === msg ? '' : t)), 2800);
   };
 
-  // Capture PWA install prompt
   useEffect(() => {
     const handler = (e: any) => {
       e.preventDefault();
@@ -74,7 +80,6 @@ export default function App() {
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
 
-  // Load server config & verify saved session
   useEffect(() => {
     fetch('/api/config')
       .then((r) => r.json())
@@ -103,7 +108,6 @@ export default function App() {
       .finally(() => setAuthLoading(false));
   }, []);
 
-  // Initialize Google Identity Services button if configured
   useEffect(() => {
     if (user || !googleClientId || !googleBtnRef.current) return;
     const initGsi = () => {
@@ -145,7 +149,6 @@ export default function App() {
     return () => clearInterval(timer);
   }, [user, googleClientId]);
 
-  // Connect Socket.IO once authenticated
   useEffect(() => {
     if (!token || !user) return;
     const sock = io({ auth: { token } });
@@ -170,18 +173,18 @@ export default function App() {
     sock.on('game:state', (snap: GameSnapshot) => {
       setGame(snap);
       if (snap.phase === 'finished') {
-        const me = snap.results?.find((x) => x.playerId === user.id);
-        if (me) {
+        const meRes = snap.results?.find((x) => x.playerId === user.id);
+        if (meRes) {
           setUser((prev) =>
             prev
               ? {
                   ...prev,
-                  rankTier: me.newTier,
-                  rankDivision: me.newDivision,
-                  lp: me.newLp,
+                  rankTier: meRes.newTier,
+                  rankDivision: meRes.newDivision,
+                  lp: meRes.newLp,
                   matchesPlayed: prev.matchesPlayed + 1,
-                  wins: prev.wins + (me.placement === 1 ? 1 : 0),
-                  top4: prev.top4 + (me.placement <= 4 ? 1 : 0),
+                  wins: prev.wins + (meRes.placement === 1 ? 1 : 0),
+                  top4: prev.top4 + (meRes.placement <= 4 ? 1 : 0),
                 }
               : prev
           );
@@ -189,7 +192,6 @@ export default function App() {
       }
     });
 
-    // Auto-join room from invite URL (?room=ABC123)
     const params = new URLSearchParams(window.location.search);
     const inviteCode = params.get('room');
     if (inviteCode) {
@@ -203,13 +205,11 @@ export default function App() {
     };
   }, [token, user?.id]);
 
-  // Countdown tick for game timer
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 250);
     return () => clearInterval(id);
   }, []);
 
-  // Load leaderboard when tab opens
   useEffect(() => {
     if (tab === 'leaderboard') {
       fetch('/api/leaderboard')
@@ -219,7 +219,6 @@ export default function App() {
     }
   }, [tab]);
 
-  // Keyboard shortcuts during match (D = Reroll, F = XP, E = Sell selected)
   useEffect(() => {
     if (!game || game.phase === 'finished') return;
     const onKey = (e: KeyboardEvent) => {
@@ -231,6 +230,7 @@ export default function App() {
         setSelectedUnitId(null);
       } else if (k === 'escape') {
         setSelectedUnitId(null);
+        setHoveredTrait(null);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -266,16 +266,14 @@ export default function App() {
   };
 
   const copyInviteLink = (code: string) => {
-    const url = `${window.location.origin}?room=${code}`;
-    navigator.clipboard?.writeText(url);
+    navigator.clipboard?.writeText(`${window.location.origin}?room=${code}`);
     showToast(`Enlace copiado: ?room=${code}`);
   };
 
   const me = useMemo(() => game?.players.find((p) => p.id === user?.id), [game, user?.id]);
   const viewedPlayer = useMemo(() => {
     if (!game) return undefined;
-    if (scoutId) return game.players.find((p) => p.id === scoutId) ?? me;
-    return me;
+    return scoutId ? game.players.find((p) => p.id === scoutId) ?? me : me;
   }, [game, scoutId, me]);
 
   const selectedUnit = useMemo(() => {
@@ -292,9 +290,9 @@ export default function App() {
     setGame(null);
     setScoutId(null);
     setSelectedUnitId(null);
+    setHoveredTrait(null);
   };
 
-  // ===================== AUTH SCREEN =====================
   if (authLoading) {
     return (
       <div className="screen-scroll" style={{ justifyContent: 'center' }}>
@@ -314,28 +312,12 @@ export default function App() {
           <p style={{ color: 'var(--text-muted)', fontSize: 14, marginTop: 8, marginBottom: 22 }}>
             Battle Chess 3D online de 8 jugadores con criaturas de fantasía, sinergias y rangos competitivos.
           </p>
-
-          {googleClientId ? (
+          {googleClientId && (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, marginBottom: 20 }}>
               <div ref={googleBtnRef} />
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>— o entra al instante como invitado —</div>
             </div>
-          ) : (
-            <div
-              style={{
-                fontSize: 12,
-                color: '#cbd5e1',
-                background: 'rgba(56, 189, 248, 0.1)',
-                border: '1px solid rgba(56, 189, 248, 0.35)',
-                borderRadius: 10,
-                padding: '8px 12px',
-                marginBottom: 16,
-              }}
-            >
-              Inicio con Google listo en cuanto se defina <code>GOOGLE_CLIENT_ID</code>. Puedes entrar ahora con tu apodo.
-            </div>
           )}
-
           <form onSubmit={handleGuestLogin} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <input
               className="input"
@@ -348,7 +330,6 @@ export default function App() {
               Entrar al Reino
             </button>
           </form>
-
           {authError && <p style={{ color: 'var(--danger)', fontSize: 13, marginTop: 12 }}>{authError}</p>}
         </div>
       </div>
@@ -363,6 +344,9 @@ export default function App() {
       if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
       return b.hp - a.hp;
     });
+    const xpPct = me.level >= 9 ? 100 : Math.min(100, (me.xp / Math.max(1, me.xpToNext)) * 100);
+    const odds = SHOP_ODDS[Math.min(9, Math.max(1, me.level))];
+    const ownedOnBoardDefs = new Set(viewedPlayer.boardUnits.map((u) => u.defId));
 
     return (
       <div className="game-root">
@@ -376,9 +360,13 @@ export default function App() {
           onSelectUnit={setSelectedUnitId}
           onMoveUnit={(payload) => socketRef.current?.emit('game:move', payload)}
           onSellUnit={(id) => socketRef.current?.emit('game:sell', id)}
+          onDragSellState={(u, over) => {
+            setDragUnit(u);
+            setIsOverSell(over);
+          }}
         />
 
-        {/* Top Round HUD */}
+        {/* Top Round Bar */}
         <div className="hud-top panel panel-gold">
           <span className="font-display" style={{ fontWeight: 700, color: 'var(--gold-bright)' }}>
             Ronda {game.roundLabel}
@@ -405,8 +393,8 @@ export default function App() {
           </button>
         </div>
 
-        {/* Left Synergies */}
-        <div className="hud-left">
+        {/* Left Synergies with RICH HOVER/TAP TOOLTIP */}
+        <div className="hud-left" onMouseLeave={() => setHoveredTrait(null)}>
           {viewedPlayer.activeTraits.length === 0 ? (
             <div className="trait-chip" style={{ color: 'var(--text-muted)' }}>
               Sin sinergias aún
@@ -414,24 +402,77 @@ export default function App() {
           ) : (
             viewedPlayer.activeTraits.map((tr) => {
               const info = TRAITS[tr.id];
+              const members = UNIT_LIST.filter((u) => u.origin === tr.id || u.unitClass === tr.id);
+              const isOpen = hoveredTrait === tr.id;
               return (
-                <div key={tr.id} className={`trait-chip tier-${tr.tier}`}>
-                  <span style={{ fontSize: 16 }}>{info.icon}</span>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {info.name}
-                    </div>
-                    <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
-                      {tr.count} / 2 / 4
+                <div
+                  key={tr.id}
+                  className="trait-chip-wrap"
+                  onMouseEnter={() => setHoveredTrait(tr.id)}
+                  onClick={() => setHoveredTrait((cur) => (cur === tr.id ? null : tr.id))}
+                >
+                  <div className={`trait-chip tier-${tr.tier}`}>
+                    <span style={{ fontSize: 16 }}>{info.icon}</span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {info.name}
+                      </div>
+                      <div style={{ fontSize: 10, color: tr.tier === 2 ? 'var(--gold-bright)' : 'var(--text-muted)' }}>
+                        {tr.count} / 2 / 4
+                      </div>
                     </div>
                   </div>
+
+                  {isOpen && (
+                    <div className="trait-tooltip">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontWeight: 800, color: info.color, fontSize: 14 }}>
+                          {info.icon} {info.name}
+                        </span>
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {info.kind === 'origin' ? 'Origen' : 'Clase'} · {tr.count}/4
+                        </span>
+                      </div>
+                      <p style={{ fontSize: 12, color: '#cbd5e1', margin: '6px 0 8px' }}>{info.description}</p>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                        {info.thresholds.map((th) => {
+                          const active = tr.count >= th.count;
+                          return (
+                            <div
+                              key={th.count}
+                              style={{
+                                fontSize: 12,
+                                color: active ? 'var(--gold-bright)' : 'var(--text-muted)',
+                                fontWeight: active ? 700 : 400,
+                              }}
+                            >
+                              ({th.count}) {th.label}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="tooltip-units">
+                        {members.map((m) => (
+                          <div key={m.id} className={`tooltip-unit ${ownedOnBoardDefs.has(m.id) ? 'owned' : ''}`}>
+                            <img src={`/portraits/${m.id}.png`} alt={m.name} />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 11, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {m.name}
+                              </div>
+                              <div style={{ fontSize: 10, color: COST_COLORS[m.cost - 1] }}>{m.cost}g</div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })
           )}
         </div>
 
-        {/* Right 8-Player Standings (click to scout) */}
+        {/* Right 8-Player Standings */}
         <div className="hud-right">
           {sortedPlayers.map((p) => (
             <div
@@ -454,18 +495,21 @@ export default function App() {
           ))}
         </div>
 
-        {/* Selected Unit Bar (super friendly for mobile & touch selling!) */}
-        {selectedUnit && !isScouting && (
+        {/* Selected Unit Quick Action Bar */}
+        {selectedUnit && !isScouting && !dragUnit && (
           <div className="selected-banner panel panel-gold">
+            <img
+              src={`/portraits/${selectedUnit.defId}.png`}
+              alt={UNITS[selectedUnit.defId].name}
+              style={{ width: 28, height: 28, borderRadius: 6, objectFit: 'cover' }}
+            />
             <span>
               <strong>{UNITS[selectedUnit.defId].name}</strong> {'★'.repeat(selectedUnit.star)}
             </span>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              Toca una casilla para mover
-            </span>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Arrastra abajo o pulsa:</span>
             <button
               className="btn btn-danger"
-              style={{ padding: '5px 10px', fontSize: 12 }}
+              style={{ padding: '4px 10px', fontSize: 12 }}
               onClick={() => {
                 socketRef.current?.emit('game:sell', selectedUnit.instanceId);
                 setSelectedUnitId(null);
@@ -476,78 +520,90 @@ export default function App() {
           </div>
         )}
 
-        {/* Bottom Shop & Economy */}
-        <div className="hud-bottom panel panel-gold">
-          <div className="shop-controls">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 13 }}>
-              <span style={{ color: 'var(--gold-bright)', fontWeight: 700 }}>🪙 {me.gold}g</span>
-              <span style={{ color: '#bae6fd', fontWeight: 600 }}>
-                Nv.{me.level} ({me.boardUnits.length}/{me.level})
-              </span>
-            </div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <button
-                className="btn btn-arcane"
-                style={{ flex: 1, padding: '7px 8px', fontSize: 12 }}
-                disabled={me.gold < 4 || me.level >= 9}
-                onClick={() => socketRef.current?.emit('game:buyXp')}
-              >
-                XP 4g (F)
-              </button>
-              <button
-                className="btn btn-primary"
-                style={{ flex: 1, padding: '7px 8px', fontSize: 12 }}
-                disabled={me.gold < 2}
-                onClick={() => socketRef.current?.emit('game:reroll')}
-              >
-                🎲 2g (D)
-              </button>
-            </div>
+        {/* Drag-down-to-sell overlay */}
+        {dragUnit && (
+          <div className={`sell-drop-zone ${isOverSell ? 'active' : ''}`}>
+            <span>🗑️</span>
+            <span>
+              Suelta aquí para vender <strong>{UNITS[dragUnit.defId].name}</strong> (+
+              {getUnitSellValue(UNITS[dragUnit.defId].cost, dragUnit.star)}g)
+            </span>
           </div>
+        )}
 
-          <div className="shop-cards">
-            {game.myShop.map((slot) => {
-              const def = slot.defId && !slot.purchased ? UNITS[slot.defId] : null;
-              if (!def) {
-                return <div key={slot.slotIndex} className="shop-card empty" />;
-              }
-              return (
+        {/* Bottom Compact Shop + TFT XP Bar */}
+        {!dragUnit && (
+          <div className="hud-bottom panel panel-gold">
+            <div className="shop-controls">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+                <span style={{ color: 'var(--gold-bright)', fontWeight: 800 }}>🪙 {me.gold}g</span>
+                <span style={{ color: '#bae6fd', fontWeight: 700 }}>
+                  Nv.{me.level} · {me.level >= 9 ? 'MAX' : `${me.xp}/${me.xpToNext} XP`}
+                </span>
+              </div>
+              <div className="xp-bar-wrap">
+                <div className="xp-bar-fill" style={{ width: `${xpPct}%` }} />
+              </div>
+              <div className="odds-row">
+                {odds.map((o, idx) => (
+                  <span key={idx} style={{ color: COST_COLORS[idx] }}>
+                    {Math.round(o * 100)}%
+                  </span>
+                ))}
+                <span style={{ color: '#94a3b8' }}>({me.boardUnits.length}/{me.level})</span>
+              </div>
+              <div style={{ display: 'flex', gap: 5 }}>
                 <button
-                  key={slot.slotIndex}
-                  className={`shop-card cost-${def.cost}`}
-                  disabled={me.gold < def.cost}
-                  onClick={() => socketRef.current?.emit('game:buy', slot.slotIndex)}
+                  className="btn btn-arcane"
+                  style={{ flex: 1, padding: '6px 6px', fontSize: 11 }}
+                  disabled={me.gold < 4 || me.level >= 9}
+                  onClick={() => socketRef.current?.emit('game:buyXp')}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
-                    <span style={{ fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {def.name}
-                    </span>
-                    <span style={{ color: 'var(--gold-bright)', fontWeight: 700 }}>{def.cost}g</span>
-                  </div>
-                  <div
-                    style={{
-                      width: '100%',
-                      height: 6,
-                      borderRadius: 99,
-                      background: `linear-gradient(90deg, ${def.color}, ${def.accentColor})`,
-                      margin: '4px 0',
-                    }}
-                  />
-                  <div style={{ display: 'flex', gap: 6, fontSize: 11, color: '#cbd5e1', flexWrap: 'wrap' }}>
-                    <span>
-                      {TRAITS[def.origin].icon} {TRAITS[def.origin].name}
-                    </span>
-                    <span>
-                      {TRAITS[def.unitClass].icon} {TRAITS[def.unitClass].name}
-                    </span>
-                  </div>
+                  +4 XP · 4g (F)
                 </button>
-              );
-            })}
-          </div>
-        </div>
+                <button
+                  className="btn btn-primary"
+                  style={{ flex: 1, padding: '6px 6px', fontSize: 11 }}
+                  disabled={me.gold < 2}
+                  onClick={() => socketRef.current?.emit('game:reroll')}
+                >
+                  🎲 2g (D)
+                </button>
+              </div>
+            </div>
 
-        {/* Match End Summary Modal */}
+            <div className="shop-cards">
+              {game.myShop.map((slot) => {
+                const def = slot.defId && !slot.purchased ? UNITS[slot.defId] : null;
+                if (!def) return <div key={slot.slotIndex} className="shop-card empty" />;
+                return (
+                  <button
+                    key={slot.slotIndex}
+                    className={`shop-card cost-${def.cost}`}
+                    disabled={me.gold < def.cost}
+                    onClick={() => socketRef.current?.emit('game:buy', slot.slotIndex)}
+                  >
+                    <img src={`/portraits/${def.id}.png`} alt={def.name} />
+                    <div className="shop-card-overlay">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
+                        <span style={{ fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {def.name}
+                        </span>
+                        <span style={{ color: 'var(--gold-bright)', fontWeight: 800, marginLeft: 4 }}>{def.cost}g</span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 5, fontSize: 10, color: '#cbd5e1' }}>
+                        <span>{TRAITS[def.origin].icon} {TRAITS[def.origin].name}</span>
+                        <span>{TRAITS[def.unitClass].icon} {TRAITS[def.unitClass].name}</span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Match End Summary */}
         {game.phase === 'finished' && game.results && (
           <div className="modal-backdrop">
             <div className="modal-card panel panel-gold">
@@ -588,13 +644,12 @@ export default function App() {
     );
   }
 
-  // ===================== MAIN MENU & ROOM LOBBY =====================
+  // ===================== MAIN MENU =====================
   const tierInfo = getTierInfo(user.rankTier);
 
   return (
     <div className="screen-scroll">
       <div className="menu-shell">
-        {/* Header / Player Profile Card */}
         <div className="panel hero-card">
           <div>
             <h1 className="brand-title">ARCANA TACTICS</h1>
@@ -651,7 +706,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Navigation Tabs */}
         <div className="tabs">
           <button className={`tab-btn ${tab === 'play' ? 'active' : ''}`} onClick={() => setTab('play')}>
             ⚔️ Jugar y Salas
@@ -667,18 +721,15 @@ export default function App() {
           </button>
         </div>
 
-        {/* TAB: PLAY / ROOM */}
         {tab === 'play' && !room && (
           <div className="menu-grid">
-            {/* Matchmaking Queue */}
             <div className="panel panel-gold" style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 14 }}>
               <h2 className="font-display" style={{ margin: 0, color: 'var(--gold-bright)' }}>
                 Buscar Partida (8 Jugadores)
               </h2>
               <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
-                El emparejamiento agrupa jugadores en salas de 8. Si no se llena en <strong>1 minuto</strong>, los puestos restantes se completan con bots inteligentes.
+                El emparejamiento agrupa jugadores en salas de 8. Si no se llena en <strong>1 minuto</strong>, se completa con bots inteligentes.
               </p>
-
               {queueStatus.inQueue ? (
                 <div
                   style={{
@@ -703,17 +754,12 @@ export default function App() {
                   </button>
                 </div>
               ) : (
-                <button
-                  className="btn btn-primary"
-                  style={{ padding: 14, fontSize: 15 }}
-                  onClick={() => socketRef.current?.emit('queue:join')}
-                >
+                <button className="btn btn-primary" style={{ padding: 14, fontSize: 15 }} onClick={() => socketRef.current?.emit('queue:join')}>
                   ⚡ Buscar Partida
                 </button>
               )}
             </div>
 
-            {/* Create / Join Private Room */}
             <div className="panel" style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 14 }}>
               <h2 className="font-display" style={{ margin: 0 }}>
                 Sala con Amigos
@@ -735,10 +781,7 @@ export default function App() {
                   value={roomInput}
                   onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
                 />
-                <button
-                  className="btn btn-ghost"
-                  onClick={() => socketRef.current?.emit('room:join', roomInput)}
-                >
+                <button className="btn btn-ghost" onClick={() => socketRef.current?.emit('room:join', roomInput)}>
                   Unirse
                 </button>
               </div>
@@ -747,7 +790,6 @@ export default function App() {
           </div>
         )}
 
-        {/* ACTIVE ROOM LOBBY */}
         {tab === 'play' && room && (
           <div className="panel panel-gold" style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
@@ -773,13 +815,9 @@ export default function App() {
                 )}
               </div>
             </div>
-
             <div className="seat-grid">
               {room.seats.map((seat) => (
-                <div
-                  key={seat.seatIndex}
-                  className={`seat-card ${seat.isHost ? 'host' : seat.playerId ? 'human' : ''}`}
-                >
+                <div key={seat.seatIndex} className={`seat-card ${seat.isHost ? 'host' : seat.playerId ? 'human' : ''}`}>
                   <div>
                     <div style={{ fontWeight: 700, fontSize: 14 }}>{seat.name || 'Vacío'}</div>
                     <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
@@ -793,7 +831,6 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB: LEADERBOARD */}
         {tab === 'leaderboard' && (
           <div className="panel" style={{ padding: 20 }}>
             <h2 className="font-display" style={{ marginTop: 0, color: 'var(--gold-bright)' }}>
@@ -831,7 +868,6 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB: CODEX */}
         {tab === 'codex' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div className="panel" style={{ padding: 18 }}>
@@ -842,7 +878,8 @@ export default function App() {
                 {Object.values(TRAITS).map((t) => (
                   <div key={t.id} style={{ padding: 12, borderRadius: 10, background: 'rgba(15,23,42,0.75)', border: '1px solid var(--border-soft)' }}>
                     <div style={{ fontWeight: 700, color: t.color }}>
-                      {t.icon} {t.name} <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>({t.kind === 'origin' ? 'Origen' : 'Clase'})</span>
+                      {t.icon} {t.name}{' '}
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>({t.kind === 'origin' ? 'Origen' : 'Clase'})</span>
                     </div>
                     <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '6px 0' }}>{t.description}</p>
                     {t.thresholds.map((th) => (
@@ -857,20 +894,23 @@ export default function App() {
 
             <div className="panel" style={{ padding: 18 }}>
               <h3 className="font-display" style={{ marginTop: 0, color: 'var(--gold-bright)' }}>
-                16 Criaturas 3D (Modeladas en Blender)
+                16 Criaturas 3D · Retratos renderizados con RTX 2080 Ti (Cycles GPU)
               </h3>
               <div className="seat-grid">
                 {UNIT_LIST.map((u) => (
-                  <div key={u.id} style={{ padding: 12, borderRadius: 10, background: 'rgba(15,23,42,0.78)', border: `1px solid ${u.color}` }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
-                      <span>{u.name}</span>
-                      <span style={{ color: 'var(--gold-bright)' }}>{u.cost}g</span>
-                    </div>
-                    <div style={{ fontSize: 11, color: '#cbd5e1', margin: '4px 0' }}>
-                      {TRAITS[u.origin].icon} {TRAITS[u.origin].name} · {TRAITS[u.unitClass].icon} {TRAITS[u.unitClass].name}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      <strong>{u.abilityName}:</strong> {u.abilityDesc}
+                  <div key={u.id} className="codex-card" style={{ borderColor: u.color }}>
+                    <img src={`/portraits/${u.id}.png`} alt={u.name} />
+                    <div style={{ padding: 10 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
+                        <span>{u.name}</span>
+                        <span style={{ color: 'var(--gold-bright)' }}>{u.cost}g</span>
+                      </div>
+                      <div style={{ fontSize: 11, color: '#cbd5e1', margin: '4px 0' }}>
+                        {TRAITS[u.origin].icon} {TRAITS[u.origin].name} · {TRAITS[u.unitClass].icon} {TRAITS[u.unitClass].name}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        <strong>{u.abilityName}:</strong> {u.abilityDesc}
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -879,7 +919,6 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB: RANKS */}
         {tab === 'ranks' && (
           <div className="panel" style={{ padding: 20 }}>
             <h2 className="font-display" style={{ marginTop: 0, color: 'var(--gold-bright)' }}>
