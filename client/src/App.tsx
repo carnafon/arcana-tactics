@@ -428,8 +428,8 @@ export default function App() {
                       <div style={{ fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                         {info.name}
                       </div>
-                      <div style={{ fontSize: 10, color: tr.tier === 2 ? 'var(--gold-bright)' : 'var(--text-muted)' }}>
-                        {tr.count} / 2 / 4
+                      <div style={{ fontSize: 10, color: tr.tier >= 2 ? 'var(--gold-bright)' : 'var(--parchment-muted)' }}>
+                        {tr.count} / {info.thresholds.map((t) => t.count).join(' / ')}
                       </div>
                     </div>
                   </div>
@@ -440,8 +440,8 @@ export default function App() {
                         <span style={{ fontWeight: 800, color: info.color, fontSize: 14 }}>
                           {info.icon} {info.name}
                         </span>
-                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                          {info.kind === 'origin' ? 'Origen' : 'Clase'} · {tr.count}/4
+                        <span style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>
+                          {info.kind === 'origin' ? 'Origen' : 'Clase'} · {tr.count}/{info.thresholds[info.thresholds.length - 1].count}
                         </span>
                       </div>
                       <p style={{ fontSize: 12, color: '#cbd5e1', margin: '6px 0 8px' }}>{info.description}</p>
@@ -926,7 +926,7 @@ export default function App() {
 
             <div className="panel" style={{ padding: 18 }}>
               <h3 className="font-display" style={{ marginTop: 0, color: 'var(--gold-bright)' }}>
-                16 Criaturas 3D · Retratos renderizados con RTX 2080 Ti (Cycles GPU)
+                {UNIT_LIST.length} Criaturas 3D Animadas · Retratos IA & Relieve en Blender
               </h3>
               <div className="seat-grid">
                 {UNIT_LIST.map((u) => (

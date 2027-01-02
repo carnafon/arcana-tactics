@@ -23,7 +23,8 @@ export function computeActiveTraits(boardUnits: OwnedUnit[]): ActiveTrait[] {
 
   const traits: ActiveTrait[] = [];
   for (const [id, count] of counts.entries()) {
-    const tier = count >= 4 ? 2 : count >= 2 ? 1 : 0;
+    const isClass = id === 'guardian' || id === 'asaltante' || id === 'mistico' || id === 'tirador';
+    const tier = isClass && count >= 6 ? 3 : count >= 4 ? 2 : count >= 2 ? 1 : 0;
     traits.push({ id, count, tier });
   }
   traits.sort((a, b) => b.tier - a.tier || b.count - a.count || a.id.localeCompare(b.id));
@@ -39,33 +40,49 @@ function spawnTeamUnits(
   traits: ActiveTrait[],
   team: 'home' | 'away',
   ownerId: string
-): { spawned: CombatUnitState[]; lifesteal: number; spellPower: number; critBonus: number; bastionRegen: number } {
+): {
+  spawned: CombatUnitState[];
+  lifesteal: number;
+  spellPower: number;
+  critBonus: number;
+  bastionRegen: number;
+  armorPen: number;
+} {
   const castillo = getTraitTier(traits, 'castillo');
   const necropolis = getTraitTier(traits, 'necropolis');
   const bastion = getTraitTier(traits, 'bastion');
   const infierno = getTraitTier(traits, 'infierno');
+  const torre = getTraitTier(traits, 'torre');
+  const mazmorra = getTraitTier(traits, 'mazmorra');
   const guardian = getTraitTier(traits, 'guardian');
   const asaltante = getTraitTier(traits, 'asaltante');
   const mistico = getTraitTier(traits, 'mistico');
   const tirador = getTraitTier(traits, 'tirador');
 
   const shieldAll = castillo === 2 ? 380 : castillo === 1 ? 160 : 0;
-  const armorAll = castillo === 2 ? 15 : 0;
+  const armorAll = (castillo === 2 ? 15 : 0) + (torre === 2 ? 45 : torre === 1 ? 20 : 0);
   const lifesteal = necropolis === 2 ? 0.45 : necropolis === 1 ? 0.22 : 0;
+  const armorPen = mazmorra === 2 ? 0.55 : mazmorra === 1 ? 0.25 : 0;
   const atkMult =
     1 +
     (necropolis === 2 ? 0.2 : 0) +
     (infierno === 2 ? 0.55 : infierno === 1 ? 0.25 : 0) +
-    (tirador === 2 ? 0.3 : tirador === 1 ? 0.1 : 0);
+    (mazmorra === 2 ? 0.42 : mazmorra === 1 ? 0.18 : 0) +
+    (tirador === 3 ? 0.6 : tirador === 2 ? 0.3 : tirador === 1 ? 0.1 : 0);
   const aspdMult =
     1 +
     (infierno === 2 ? 0.25 : 0) +
-    (asaltante === 2 ? 0.6 : asaltante === 1 ? 0.25 : 0);
+    (asaltante === 3 ? 1.05 : asaltante === 2 ? 0.6 : asaltante === 1 ? 0.25 : 0);
   const hpMult = bastion === 2 ? 1.2 : 1;
   const bastionRegen = bastion === 2 ? 110 : bastion === 1 ? 45 : 0;
-  const spellPower = 1 + (mistico === 2 ? 0.85 : mistico === 1 ? 0.35 : 0);
-  const startManaBonus = mistico === 2 ? 45 : mistico === 1 ? 20 : 0;
-  const critBonus = tirador === 2 ? 0.45 : tirador === 1 ? 0.2 : 0;
+  const spellPower =
+    1 +
+    (torre === 2 ? 0.25 : 0) +
+    (mistico === 3 ? 1.45 : mistico === 2 ? 0.85 : mistico === 1 ? 0.35 : 0);
+  const startManaBonus =
+    (torre === 2 ? 35 : torre === 1 ? 15 : 0) +
+    (mistico === 3 ? 70 : mistico === 2 ? 45 : mistico === 1 ? 20 : 0);
+  const critBonus = tirador === 3 ? 0.8 : tirador === 2 ? 0.45 : tirador === 1 ? 0.2 : 0;
 
   const spawned: CombatUnitState[] = [];
   for (const u of units) {
@@ -79,8 +96,8 @@ function spawnTeamUnits(
     const col = team === 'home' ? localCol : BOARD_COLS - 1 - localCol;
 
     const isGuardian = def.unitClass === 'guardian';
-    const extraHp = isGuardian ? (guardian === 2 ? 450 : guardian === 1 ? 180 : 0) : 0;
-    const extraArmor = isGuardian ? (guardian === 2 ? 70 : guardian === 1 ? 30 : 0) : 0;
+    const extraHp = isGuardian ? (guardian === 3 ? 850 : guardian === 2 ? 450 : guardian === 1 ? 180 : 0) : 0;
+    const extraArmor = isGuardian ? (guardian === 3 ? 125 : guardian === 2 ? 70 : guardian === 1 ? 30 : 0) : 0;
 
     const maxHp = Math.round((def.stats.hp * mult.hp + extraHp) * hpMult);
     spawned.push({
@@ -107,15 +124,16 @@ function spawnTeamUnits(
     });
   }
 
-  return { spawned, lifesteal, spellPower, critBonus, bastionRegen };
+  return { spawned, lifesteal, spellPower, critBonus, bastionRegen, armorPen };
 }
 
 function gridDist(a: CombatUnitState, b: CombatUnitState): number {
   return Math.max(Math.abs(a.row - b.row), Math.abs(a.col - b.col));
 }
 
-function applyDamage(target: CombatUnitState, rawDmg: number): number {
-  const mitigation = 100 / (100 + Math.max(0, target.armor));
+function applyDamage(target: CombatUnitState, rawDmg: number, armorPen = 0): number {
+  const effArmor = Math.max(0, target.armor * (1 - armorPen));
+  const mitigation = 100 / (100 + effArmor);
   let dmg = Math.max(8, Math.round(rawDmg * mitigation));
   if (target.shield > 0) {
     const absorbed = Math.min(target.shield, dmg);
@@ -219,39 +237,39 @@ export function simulateCombat(params: {
             if (def.abilityType === 'shield') {
               u.shield += power;
               events.push({ t: tMs, type: 'shield', actorId: u.instanceId, targetId: u.instanceId, value: power });
-              applyDamage(target, u.attack);
+              applyDamage(target, u.attack, teamBuffs.armorPen);
             } else if (def.abilityType === 'heal') {
               const lowest = [...allies].sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
               if (lowest) {
                 lowest.hp = Math.min(lowest.maxHp, lowest.hp + power);
                 events.push({ t: tMs, type: 'heal', actorId: u.instanceId, targetId: lowest.instanceId, value: power });
               }
-              applyDamage(target, Math.round(power * 0.55));
+              applyDamage(target, Math.round(power * 0.55), teamBuffs.armorPen);
             } else if (def.abilityType === 'aoe') {
               const nearby = enemies.filter((e) => gridDist(e, target) <= 1).slice(0, 3);
               for (const e of nearby) {
-                applyDamage(e, power);
+                applyDamage(e, power, teamBuffs.armorPen);
                 if (e.hp <= 0 && e.alive) {
                   e.alive = false;
                   events.push({ t: tMs, type: 'death', actorId: e.instanceId });
                 }
               }
             } else if (def.abilityType === 'lifesteal') {
-              const dealt = applyDamage(target, power);
+              const dealt = applyDamage(target, power, teamBuffs.armorPen);
               const healed = Math.round(dealt * 0.7);
               u.hp = Math.min(u.maxHp, u.hp + healed);
               events.push({ t: tMs, type: 'heal', actorId: u.instanceId, targetId: u.instanceId, value: healed });
             } else if (def.abilityType === 'stun') {
-              applyDamage(target, power);
+              applyDamage(target, power, teamBuffs.armorPen);
               target.stunTimer = 1.4;
               events.push({ t: tMs, type: 'stun', actorId: u.instanceId, targetId: target.instanceId, value: 1400 });
             } else {
-              applyDamage(target, power);
+              applyDamage(target, power, teamBuffs.armorPen);
             }
           } else {
             const isCrit = Math.random() < (def.unitClass === 'tirador' ? 0.35 : 0.15);
             const raw = isCrit ? Math.round(u.attack * (1.5 + teamBuffs.critBonus)) : u.attack;
-            const dealt = applyDamage(target, raw);
+            const dealt = applyDamage(target, raw, teamBuffs.armorPen);
             u.mana = Math.min(u.manaMax, u.mana + 12);
             target.mana = Math.min(target.manaMax, target.mana + 6);
             events.push({

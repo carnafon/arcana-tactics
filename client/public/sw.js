@@ -1,4 +1,4 @@
-const CACHE_NAME = 'arcana-tactics-v2';
+const CACHE_NAME = 'arcana-tactics-v3';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

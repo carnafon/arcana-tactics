@@ -89,6 +89,30 @@ export const TRAITS: Record<OriginId | ClassId, TraitDefinition> = {
       { count: 4, label: '+55% Daño de ataque y +25% VA' },
     ],
   },
+  torre: {
+    id: 'torre',
+    name: 'Torre',
+    kind: 'origin',
+    color: '#7dd3fc',
+    icon: '❄️',
+    description: 'Los magos y constructos de la Torre blindan al equipo y aceleran sus conjuros.',
+    thresholds: [
+      { count: 2, label: '+20 Armadura y +15 Maná inicial' },
+      { count: 4, label: '+45 Armadura, +35 Maná inicial y +25% Poder mágico' },
+    ],
+  },
+  mazmorra: {
+    id: 'mazmorra',
+    name: 'Mazmorra',
+    kind: 'origin',
+    color: '#c084fc',
+    icon: '🐉',
+    description: 'Las bestias subterráneas perforan la armadura enemiga con golpes letales.',
+    thresholds: [
+      { count: 2, label: '+18% Daño de ataque y 25% penetración de armadura' },
+      { count: 4, label: '+42% Daño de ataque y 55% penetración de armadura' },
+    ],
+  },
   guardian: {
     id: 'guardian',
     name: 'Guardián',
@@ -99,6 +123,7 @@ export const TRAITS: Record<OriginId | ClassId, TraitDefinition> = {
     thresholds: [
       { count: 2, label: '+30 Armadura y +180 Vida' },
       { count: 4, label: '+70 Armadura y +450 Vida' },
+      { count: 6, label: '+125 Armadura y +850 Vida' },
     ],
   },
   asaltante: {
@@ -111,6 +136,7 @@ export const TRAITS: Record<OriginId | ClassId, TraitDefinition> = {
     thresholds: [
       { count: 2, label: '+25% Velocidad de ataque' },
       { count: 4, label: '+60% Velocidad de ataque' },
+      { count: 6, label: '+105% Velocidad de ataque' },
     ],
   },
   mistico: {
@@ -123,6 +149,7 @@ export const TRAITS: Record<OriginId | ClassId, TraitDefinition> = {
     thresholds: [
       { count: 2, label: '+35% Poder de hechizo y +20 Maná inicial' },
       { count: 4, label: '+85% Poder de hechizo y +45 Maná inicial' },
+      { count: 6, label: '+145% Poder de hechizo y +70 Maná inicial' },
     ],
   },
   tirador: {
@@ -135,6 +162,7 @@ export const TRAITS: Record<OriginId | ClassId, TraitDefinition> = {
     thresholds: [
       { count: 2, label: '+20% Daño crítico y +10% DA' },
       { count: 4, label: '+45% Daño crítico y +30% DA' },
+      { count: 6, label: '+80% Daño crítico y +60% DA' },
     ],
   },
 };
@@ -201,6 +229,36 @@ export const UNITS: Record<UnitDefId, UnitDefinition> = {
     modelFile: '/models/imp.glb',
     stats: { hp: 460, attack: 44, attackSpeed: 0.80, armor: 16, range: 3, manaMax: 55, startMana: 20 },
   },
+  gremlin: {
+    id: 'gremlin',
+    name: 'Gremlin Maestro',
+    cost: 1,
+    origin: 'torre',
+    unitClass: 'tirador',
+    color: '#38bdf8',
+    accentColor: '#fde68a',
+    abilityName: 'Bola y Cadena',
+    abilityDesc: 'Lanza una esfera de hierro encadenada a gran velocidad.',
+    abilityType: 'damage',
+    abilityPower: 175,
+    modelFile: '/models/gremlin.glb',
+    stats: { hp: 470, attack: 50, attackSpeed: 0.86, armor: 18, range: 3, manaMax: 55, startMana: 20 },
+  },
+  harpy: {
+    id: 'harpy',
+    name: 'Arpía Bruja',
+    cost: 1,
+    origin: 'mazmorra',
+    unitClass: 'asaltante',
+    color: '#9333ea',
+    accentColor: '#f472b6',
+    abilityName: 'Zarpazo Veloz',
+    abilityDesc: 'Desgarra a su objetivo con garras sombrías y roba vida.',
+    abilityType: 'lifesteal',
+    abilityPower: 155,
+    modelFile: '/models/harpy.glb',
+    stats: { hp: 500, attack: 58, attackSpeed: 0.94, armor: 18, range: 1, manaMax: 55, startMana: 20 },
+  },
 
   // === TIER 2 (2g) ===
   griffin: {
@@ -262,6 +320,36 @@ export const UNITS: Record<UnitDefId, UnitDefinition> = {
     abilityPower: 175,
     modelFile: '/models/zombie.glb',
     stats: { hp: 780, attack: 55, attackSpeed: 0.72, armor: 30, range: 1, manaMax: 75, startMana: 25 },
+  },
+  golem: {
+    id: 'golem',
+    name: 'Gólem de Hierro',
+    cost: 2,
+    origin: 'torre',
+    unitClass: 'guardian',
+    color: '#64748b',
+    accentColor: '#38bdf8',
+    abilityName: 'Coraza Rúnica',
+    abilityDesc: 'Activa un escudo rúnico casi impenetrable y golpea con fuerza.',
+    abilityType: 'shield',
+    abilityPower: 290,
+    modelFile: '/models/golem.glb',
+    stats: { hp: 820, attack: 54, attackSpeed: 0.66, armor: 40, range: 1, manaMax: 75, startMana: 25 },
+  },
+  beholder: {
+    id: 'beholder',
+    name: 'Ojo Maligno',
+    cost: 2,
+    origin: 'mazmorra',
+    unitClass: 'mistico',
+    color: '#7e22ce',
+    accentColor: '#e879f9',
+    abilityName: 'Rayo Maldito',
+    abilityDesc: 'Dispara un haz psíquico que inflige daño y aturde al rival.',
+    abilityType: 'stun',
+    abilityPower: 215,
+    modelFile: '/models/beholder.glb',
+    stats: { hp: 560, attack: 58, attackSpeed: 0.84, armor: 20, range: 4, manaMax: 65, startMana: 25 },
   },
 
   // === TIER 3 (3g) ===
@@ -325,6 +413,21 @@ export const UNITS: Record<UnitDefId, UnitDefinition> = {
     modelFile: '/models/pit_fiend.glb',
     stats: { hp: 920, attack: 72, attackSpeed: 0.74, armor: 38, range: 1, manaMax: 80, startMana: 30 },
   },
+  minotaur: {
+    id: 'minotaur',
+    name: 'Rey Minotauro',
+    cost: 3,
+    origin: 'mazmorra',
+    unitClass: 'guardian',
+    color: '#7c2d12',
+    accentColor: '#c084fc',
+    abilityName: 'Hacha Laberíntica',
+    abilityDesc: 'Asesta un barrido brutal en área con su gran hacha de batalla.',
+    abilityType: 'aoe',
+    abilityPower: 280,
+    modelFile: '/models/minotaur.glb',
+    stats: { hp: 950, attack: 78, attackSpeed: 0.78, armor: 36, range: 1, manaMax: 75, startMana: 30 },
+  },
 
   // === TIER 4 (4g) ===
   lich: {
@@ -357,6 +460,36 @@ export const UNITS: Record<UnitDefId, UnitDefinition> = {
     modelFile: '/models/emerald_dragon.glb',
     stats: { hp: 980, attack: 80, attackSpeed: 0.82, armor: 35, range: 3, manaMax: 85, startMana: 35 },
   },
+  genie: {
+    id: 'genie',
+    name: 'Genio Maestro',
+    cost: 4,
+    origin: 'torre',
+    unitClass: 'mistico',
+    color: '#0284c7',
+    accentColor: '#e0f2fe',
+    abilityName: 'Deseo Arcano',
+    abilityDesc: 'Sana al aliado más herido y desata una descarga de magia pura.',
+    abilityType: 'heal',
+    abilityPower: 380,
+    modelFile: '/models/genie.glb',
+    stats: { hp: 780, attack: 74, attackSpeed: 0.88, armor: 26, range: 3, manaMax: 70, startMana: 35 },
+  },
+  black_dragon: {
+    id: 'black_dragon',
+    name: 'Dragón Negro',
+    cost: 4,
+    origin: 'mazmorra',
+    unitClass: 'asaltante',
+    color: '#1e1b4b',
+    accentColor: '#c084fc',
+    abilityName: 'Llamarada de Obsidiana',
+    abilityDesc: 'Incineración arcana en área que arrasa la primera línea rival.',
+    abilityType: 'aoe',
+    abilityPower: 390,
+    modelFile: '/models/black_dragon.glb',
+    stats: { hp: 1020, attack: 88, attackSpeed: 0.86, armor: 38, range: 2, manaMax: 85, startMana: 30 },
+  },
 
   // === TIER 5 (5g) ===
   angel: {
@@ -388,6 +521,21 @@ export const UNITS: Record<UnitDefId, UnitDefinition> = {
     abilityPower: 520,
     modelFile: '/models/archdevil.glb',
     stats: { hp: 1050, attack: 110, attackSpeed: 0.98, armor: 36, range: 3, manaMax: 75, startMana: 30 },
+  },
+  titan: {
+    id: 'titan',
+    name: 'Titán',
+    cost: 5,
+    origin: 'torre',
+    unitClass: 'tirador',
+    color: '#e0f2fe',
+    accentColor: '#38bdf8',
+    abilityName: 'Rayo del Olimpo',
+    abilityDesc: 'Lanza un relámpago colosal desde larga distancia que fulmina al enemigo.',
+    abilityType: 'smite',
+    abilityPower: 540,
+    modelFile: '/models/titan.glb',
+    stats: { hp: 1100, attack: 104, attackSpeed: 0.92, armor: 40, range: 4, manaMax: 80, startMana: 35 },
   },
 };
 

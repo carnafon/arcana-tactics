@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
   BENCH_SIZE,
   BOARD_COLS,
@@ -417,22 +418,27 @@ export const BattleBoard3D: React.FC<Props> = ({
       benchTiles.set(i, bTile);
     }
 
-    // Model Cache (GLB from Blender!)
+    // Model + Animation Clip Cache (Rigged & Animated GLBs from Blender!)
+    interface CachedModel {
+      scene: THREE.Group;
+      animations: THREE.AnimationClip[];
+    }
     const loader = new GLTFLoader();
-    const modelCache = new Map<string, THREE.Group>();
-    const modelPromises = new Map<string, Promise<THREE.Group | null>>();
+    const modelCache = new Map<string, CachedModel>();
+    const modelPromises = new Map<string, Promise<CachedModel | null>>();
 
-    function getModel(defId: string): Promise<THREE.Group | null> {
+    function getModel(defId: string): Promise<CachedModel | null> {
       if (modelCache.has(defId)) return Promise.resolve(modelCache.get(defId)!);
       if (modelPromises.has(defId)) return modelPromises.get(defId)!;
       const def = UNITS[defId as keyof typeof UNITS];
       if (!def) return Promise.resolve(null);
-      const p = new Promise<THREE.Group | null>((resolve) => {
+      const p = new Promise<CachedModel | null>((resolve) => {
         loader.load(
           def.modelFile,
           (gltf) => {
-            modelCache.set(defId, gltf.scene);
-            resolve(gltf.scene);
+            const entry: CachedModel = { scene: gltf.scene, animations: gltf.animations || [] };
+            modelCache.set(defId, entry);
+            resolve(entry);
           },
           undefined,
           () => resolve(null)
@@ -455,6 +461,97 @@ export const BattleBoard3D: React.FC<Props> = ({
       lungeTime: number;
       flashTime: number;
       alive: boolean;
+      mixer?: THREE.AnimationMixer;
+      actions: Record<string, THREE.AnimationAction>;
+      currentAnim: string;
+      oneShotUntil: number;
+      deathStartedAt: number;
+    }
+
+    function playUnitAnim(
+      m: ActiveMesh,
+      name: 'Idle' | 'Walk' | 'Attack' | 'Cast' | 'Death',
+      opts?: { once?: boolean; fade?: number; timeScale?: number; randomPhase?: boolean }
+    ) {
+      const next = m.actions[name];
+      if (!next) return;
+      const fade = opts?.fade ?? 0.14;
+      const timeScale = opts?.timeScale ?? 1.0;
+
+      if (!opts?.once && m.currentAnim === name) return;
+
+      const prev = m.currentAnim ? m.actions[m.currentAnim] : undefined;
+      next.enabled = true;
+      next.setEffectiveTimeScale(timeScale);
+      next.setEffectiveWeight(1.0);
+
+      if (opts?.once) {
+        next.setLoop(THREE.LoopOnce, 1);
+        next.clampWhenFinished = name === 'Death';
+        next.reset();
+        if (prev && prev !== next) {
+          next.crossFadeFrom(prev, fade, false);
+        }
+        next.play();
+        if (name !== 'Death') {
+          m.oneShotUntil = performance.now() + (next.getClip().duration * 1000) / timeScale;
+        }
+      } else {
+        next.setLoop(THREE.LoopRepeat, Infinity);
+        next.clampWhenFinished = false;
+        next.reset();
+        if (opts?.randomPhase) {
+          next.time = Math.random() * next.getClip().duration;
+        }
+        if (prev && prev !== next) {
+          next.crossFadeFrom(prev, fade, false);
+        }
+        next.play();
+      }
+      m.currentAnim = name;
+    }
+
+    // Lightweight 3D Combat VFX (ranged projectiles & spell shockwaves)
+    const vfxGroup = new THREE.Group();
+    scene.add(vfxGroup);
+    const projGeo = new THREE.SphereGeometry(0.14, 10, 8);
+    const shockGeo = new THREE.RingGeometry(0.28, 0.44, 24);
+    const activeProjectiles: Array<{
+      mesh: THREE.Mesh;
+      from: THREE.Vector3;
+      to: THREE.Vector3;
+      born: number;
+      dur: number;
+    }> = [];
+    const activeShockwaves: Array<{
+      mesh: THREE.Mesh;
+      born: number;
+      dur: number;
+      maxScale: number;
+    }> = [];
+
+    function spawnProjectile(from: THREE.Vector3, to: THREE.Vector3, colorHex: string, dur = 240) {
+      const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+      const mesh = new THREE.Mesh(projGeo, mat);
+      const start = from.clone().add(new THREE.Vector3(0, 0.85, 0));
+      const end = to.clone().add(new THREE.Vector3(0, 0.78, 0));
+      mesh.position.copy(start);
+      vfxGroup.add(mesh);
+      activeProjectiles.push({ mesh, from: start, to: end, born: performance.now(), dur });
+    }
+
+    function spawnShockwave(at: THREE.Vector3, colorHex: string, maxScale = 2.6, dur = 480) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const mesh = new THREE.Mesh(shockGeo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(at.x, 0.16, at.z);
+      vfxGroup.add(mesh);
+      activeShockwaves.push({ mesh, born: performance.now(), dur, maxScale });
     }
 
     const meshes = new Map<string, ActiveMesh>();
@@ -500,16 +597,44 @@ export const BattleBoard3D: React.FC<Props> = ({
       placeholder.name = 'placeholder';
       group.add(placeholder);
 
+      const active: ActiveMesh = {
+        id,
+        defId,
+        star,
+        team,
+        group,
+        ring,
+        targetPos: pos.clone(),
+        lungeOffset: new THREE.Vector3(),
+        lungeTime: 0,
+        flashTime: 0,
+        alive: true,
+        actions: {},
+        currentAnim: '',
+        oneShotUntil: 0,
+        deathStartedAt: 0,
+      };
+
       getModel(defId).then((proto) => {
         if (!proto || !unitsGroup.children.includes(group)) return;
         const ph = group.getObjectByName('placeholder');
         if (ph) group.remove(ph);
-        const clone = proto.clone(true);
+        const clone = SkeletonUtils.clone(proto.scene) as THREE.Group;
         clone.scale.setScalar(scale * 0.98);
+        clone.rotation.y = 0;
+
+        let tiltedRig = false;
         clone.traverse((child: any) => {
+          if (child.name && child.name.startsWith('Rig_')) {
+            child.rotation.x = -0.14;
+            tiltedRig = true;
+          }
           if (child.isMesh) {
             child.castShadow = true;
             child.receiveShadow = true;
+            if (child.isSkinnedMesh) {
+              child.frustumCulled = false;
+            }
             const mats = Array.isArray(child.material) ? child.material : [child.material];
             for (const mat of mats) {
               if (mat && mat.name && mat.name.startsWith('relief_')) {
@@ -522,32 +647,35 @@ export const BattleBoard3D: React.FC<Props> = ({
             }
           }
         });
-        clone.rotation.y = 0;
-        clone.traverse((child: any) => {
-          if (child.isMesh) {
-            const mats = Array.isArray(child.material) ? child.material : [child.material];
-            if (mats.some((m: any) => m?.name?.startsWith('relief_'))) {
-              child.rotation.x = -0.18;
+        if (!tiltedRig) {
+          clone.traverse((child: any) => {
+            if (child.isMesh) {
+              const mats = Array.isArray(child.material) ? child.material : [child.material];
+              if (mats.some((m: any) => m?.name?.startsWith('relief_'))) {
+                child.rotation.x = -0.16;
+              }
             }
-          }
-        });
+          });
+        }
+
         group.add(clone);
+
+        if (proto.animations.length > 0) {
+          const mixer = new THREE.AnimationMixer(clone);
+          active.mixer = mixer;
+          for (const clip of proto.animations) {
+            active.actions[clip.name] = mixer.clipAction(clip);
+          }
+          if (active.alive) {
+            playUnitAnim(active, 'Idle', { fade: 0.0, randomPhase: true });
+          } else {
+            playUnitAnim(active, 'Death', { once: true, fade: 0.0 });
+          }
+        }
       });
 
       unitsGroup.add(group);
-      return {
-        id,
-        defId,
-        star,
-        team,
-        group,
-        ring,
-        targetPos: pos.clone(),
-        lungeOffset: new THREE.Vector3(),
-        lungeTime: 0,
-        flashTime: 0,
-        alive: true,
-      };
+      return active;
     }
 
     // Combat playback state
@@ -622,10 +750,18 @@ export const BattleBoard3D: React.FC<Props> = ({
         actorSim.row = ev.row;
         actorSim.col = ev.col;
         actorMesh.targetPos.copy(gridToWorld(ev.row, ev.col));
+        if (performance.now() >= actorMesh.oneShotUntil) {
+          playUnitAnim(actorMesh, 'Walk', { fade: 0.1 });
+        }
       } else if (ev.type === 'attack' && actorMesh && targetMesh && targetSim) {
+        const def = UNITS[actorMesh.defId as keyof typeof UNITS];
         const dir = new THREE.Vector3().subVectors(targetMesh.group.position, actorMesh.group.position).normalize();
-        actorMesh.lungeOffset.copy(dir.multiplyScalar(0.32));
-        actorMesh.lungeTime = 0.18;
+        actorMesh.lungeOffset.copy(dir.multiplyScalar(def && def.stats.range >= 2 ? 0.12 : 0.34));
+        actorMesh.lungeTime = 0.2;
+        playUnitAnim(actorMesh, 'Attack', { once: true, fade: 0.06, timeScale: 1.25 });
+        if (def && def.stats.range >= 2) {
+          spawnProjectile(actorMesh.group.position, targetMesh.group.position, def.accentColor, 220);
+        }
         if (actorSim) actorSim.mana = Math.min(actorSim.manaMax, actorSim.mana + 12);
         if (ev.value) {
           if (targetSim.shield > 0) targetSim.shield = Math.max(0, targetSim.shield - ev.value);
@@ -640,18 +776,26 @@ export const BattleBoard3D: React.FC<Props> = ({
           });
         }
       } else if (ev.type === 'spell' && actorMesh) {
-        actorMesh.flashTime = 0.35;
+        const spellColor = ev.color || '#38bdf8';
+        actorMesh.flashTime = 0.45;
+        playUnitAnim(actorMesh, 'Cast', { once: true, fade: 0.08, timeScale: 1.1 });
+        spawnShockwave(actorMesh.group.position, spellColor, 2.3, 460);
+        if (targetMesh) {
+          spawnProjectile(actorMesh.group.position, targetMesh.group.position, spellColor, 260);
+          spawnShockwave(targetMesh.group.position, spellColor, 2.8, 520);
+        }
         localFloaters.push({
           id: `${Math.random()}`,
           world: actorMesh.group.position.clone().add(new THREE.Vector3(0, 1.85, 0)),
           text: ev.label || '¡Hechizo!',
-          color: ev.color || '#38bdf8',
+          color: spellColor,
           born: performance.now(),
         });
         if (actorSim) actorSim.mana = 0;
         if (targetSim && ev.value) targetSim.hp = Math.max(0, targetSim.hp - ev.value);
       } else if (ev.type === 'heal' && targetSim && targetMesh && ev.value) {
         targetSim.hp = Math.min(targetSim.maxHp, targetSim.hp + ev.value);
+        spawnShockwave(targetMesh.group.position, '#34d399', 1.8, 420);
         localFloaters.push({
           id: `${Math.random()}`,
           world: targetMesh.group.position.clone().add(new THREE.Vector3(0, 1.6, 0)),
@@ -661,9 +805,12 @@ export const BattleBoard3D: React.FC<Props> = ({
         });
       } else if (ev.type === 'shield' && targetSim && ev.value) {
         targetSim.shield += ev.value;
+        if (targetMesh) spawnShockwave(targetMesh.group.position, '#fde047', 1.9, 440);
       } else if (ev.type === 'death' && actorMesh && actorSim) {
         actorSim.alive = false;
         actorMesh.alive = false;
+        actorMesh.deathStartedAt = performance.now();
+        playUnitAnim(actorMesh, 'Death', { once: true, fade: 0.08 });
       }
     }
 
@@ -844,11 +991,14 @@ export const BattleBoard3D: React.FC<Props> = ({
 
     // Animation loop
     let animId = 0;
+    let lastFrameMs = performance.now();
     let lastOverlayPush = 0;
     const projVec = new THREE.Vector3();
 
     const animate = (now: number) => {
       animId = requestAnimationFrame(animate);
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameMs) / 1000));
+      lastFrameMs = now;
       const { phase: curPhase, combat: curCombat, selectedUnitId: selId } = stateRef.current;
 
       // Flickering medieval braziers & rising ember sparks
@@ -915,21 +1065,36 @@ export const BattleBoard3D: React.FC<Props> = ({
       }
 
       for (const [, m] of meshes.entries()) {
+        if (m.mixer) m.mixer.update(dt);
+
         if (!m.alive) {
-          m.group.scale.lerp(new THREE.Vector3(0.01, 0.01, 0.01), 0.14);
-          if (m.group.scale.y < 0.05) m.group.visible = false;
+          const deadElapsed = m.deathStartedAt > 0 ? now - m.deathStartedAt : 1000;
+          if (deadElapsed > 900) {
+            m.group.scale.lerp(new THREE.Vector3(0.01, 0.01, 0.01), 0.14);
+            if (m.group.scale.y < 0.05) m.group.visible = false;
+          }
           continue;
         }
         const isBeingDragged = draggingUnit && isDraggingMoved && m.id === draggingUnit.instanceId && dragHoverPos;
         if (isBeingDragged && dragHoverPos) {
           m.group.position.lerp(new THREE.Vector3(dragHoverPos.x, 0.72, dragHoverPos.z), 0.45);
+          if (m.mixer && m.currentAnim !== 'Walk') playUnitAnim(m, 'Walk', { fade: 0.12 });
         } else {
+          const distToTarget = Math.hypot(m.targetPos.x - m.group.position.x, m.targetPos.z - m.group.position.z);
           m.group.position.lerp(m.targetPos, 0.16);
           if (m.lungeTime > 0) {
-            m.lungeTime -= 0.016;
-            m.group.position.addScaledVector(m.lungeOffset, Math.max(0, m.lungeTime / 0.18));
+            m.lungeTime -= dt;
+            m.group.position.addScaledVector(m.lungeOffset, Math.max(0, m.lungeTime / 0.2));
           }
-          m.group.position.y = m.targetPos.y + Math.sin(now * 0.003 + m.targetPos.x) * 0.025;
+          m.group.position.y = m.targetPos.y;
+
+          if (m.mixer && now >= m.oneShotUntil) {
+            if (distToTarget > 0.12) {
+              playUnitAnim(m, 'Walk', { fade: 0.12 });
+            } else {
+              playUnitAnim(m, 'Idle', { fade: 0.18 });
+            }
+          }
         }
 
         const ringMat = m.ring.material as THREE.MeshBasicMaterial;
@@ -937,12 +1102,39 @@ export const BattleBoard3D: React.FC<Props> = ({
           ringMat.color.setHex(0xfde047);
           m.ring.scale.setScalar(1.18 + Math.sin(now * 0.008) * 0.08);
         } else if (m.flashTime > 0) {
-          m.flashTime -= 0.016;
+          m.flashTime -= dt;
           ringMat.color.setHex(0xffffff);
           m.ring.scale.setScalar(1.4);
         } else {
           ringMat.color.setHex(m.team === 'away' ? 0xf87171 : m.star === 3 ? 0xfacc15 : m.star === 2 ? 0xe2e8f0 : 0x38bdf8);
           m.ring.scale.setScalar(1.0);
+        }
+      }
+
+      // Update 3D Combat VFX (projectiles & spell shockwaves)
+      for (let i = activeProjectiles.length - 1; i >= 0; i--) {
+        const p = activeProjectiles[i];
+        const t = (now - p.born) / p.dur;
+        if (t >= 1) {
+          vfxGroup.remove(p.mesh);
+          (p.mesh.material as THREE.Material).dispose();
+          activeProjectiles.splice(i, 1);
+        } else {
+          p.mesh.position.lerpVectors(p.from, p.to, t);
+          p.mesh.position.y += Math.sin(t * Math.PI) * 0.42;
+        }
+      }
+      for (let i = activeShockwaves.length - 1; i >= 0; i--) {
+        const s = activeShockwaves[i];
+        const t = (now - s.born) / s.dur;
+        if (t >= 1) {
+          vfxGroup.remove(s.mesh);
+          (s.mesh.material as THREE.Material).dispose();
+          activeShockwaves.splice(i, 1);
+        } else {
+          const sc = 0.6 + t * s.maxScale;
+          s.mesh.scale.setScalar(sc);
+          (s.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.85;
         }
       }
 

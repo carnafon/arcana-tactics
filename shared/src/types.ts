@@ -1,4 +1,4 @@
-export type OriginId = 'castillo' | 'necropolis' | 'bastion' | 'infierno';
+export type OriginId = 'castillo' | 'necropolis' | 'bastion' | 'infierno' | 'torre' | 'mazmorra';
 export type ClassId = 'guardian' | 'asaltante' | 'mistico' | 'tirador';
 export type TraitId = OriginId | ClassId;
 
@@ -7,18 +7,26 @@ export type UnitDefId =
   | 'skeleton'
   | 'centaur'
   | 'imp'
+  | 'gremlin'
+  | 'harpy'
   | 'griffin'
   | 'elf'
   | 'cerberus'
   | 'zombie'
+  | 'golem'
+  | 'beholder'
   | 'crusader'
   | 'vampire'
   | 'treant'
   | 'pit_fiend'
+  | 'minotaur'
   | 'lich'
   | 'emerald_dragon'
+  | 'genie'
+  | 'black_dragon'
   | 'angel'
-  | 'archdevil';
+  | 'archdevil'
+  | 'titan';
 
 export interface UnitStats {
   hp: number;

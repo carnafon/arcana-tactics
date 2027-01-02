@@ -1,7 +1,7 @@
 """
 Arcana Tactics - AI Background Removal (rembg) + Depth/Normal Map Generator
-Produces pixel-perfect RGBA cutouts (zero halos!) and PBR tangent-space normal maps
-for all Nano Banana portraits inside client/public/portraits/.
+Produces pixel-perfect RGBA cutouts and PBR tangent-space normal + height maps
+for all 24 Nano Banana fantasy creature portraits inside client/public/portraits/.
 """
 import os
 import sys
@@ -21,20 +21,31 @@ PORTRAITS_DIR = os.path.join(PROJECT_ROOT, "client", "public", "portraits")
 TEX_DIR = os.path.join(SCRIPT_DIR, "textures")
 os.makedirs(TEX_DIR, exist_ok=True)
 
-NANO_IDS = [
+ALL_IDS = [
     "halberdier",
     "skeleton",
     "centaur",
     "imp",
+    "gremlin",
+    "harpy",
     "griffin",
     "elf",
     "cerberus",
+    "zombie",
+    "golem",
+    "beholder",
     "crusader",
     "vampire",
+    "treant",
+    "pit_fiend",
+    "minotaur",
     "lich",
     "emerald_dragon",
+    "genie",
+    "black_dragon",
     "angel",
     "archdevil",
+    "titan",
 ]
 
 
@@ -49,16 +60,14 @@ def build_normal_and_height(rgba_arr, norm_path, height_path):
     detail = gaussian_filter(luma, sigma=0.8) * alpha
     height = np.clip(dome_wide * 0.42 + dome_mid * 0.26 + detail * 0.32, 0.0, 1.0)
 
-    # Save height map (grayscale 8-bit) for Blender 3D relief displacement
     Image.fromarray((height * 255).astype(np.uint8), mode="L").save(height_path)
 
-    # Sobel tangent-space Normal Map (OpenGL +Y up convention for glTF/Three.js!)
     p = np.pad(height, 1, mode="edge")
     gx = (p[:-2, 2:] + 2 * p[1:-1, 2:] + p[2:, 2:]) - (p[:-2, :-2] + 2 * p[1:-1, :-2] + p[2:, :-2])
     gy = (p[2:, :-2] + 2 * p[2:, 1:-1] + p[2:, 2:]) - (p[:-2, :-2] + 2 * p[:-2, 1:-1] + p[:-2, 2:])
     strength = 4.5
     nx = -gx * strength
-    ny = gy * strength  # OpenGL tangent-space +Y up
+    ny = gy * strength
     nz = np.ones_like(nx)
     nlen = np.sqrt(nx * nx + ny * ny + nz * nz) + 1e-6
     n_rgb = np.dstack([
@@ -70,34 +79,43 @@ def build_normal_and_height(rgba_arr, norm_path, height_path):
 
 
 def main():
+    force = "--force" in sys.argv
     print("Loading rembg session (u2net)...", flush=True)
     session = new_session("u2net")
-    for cid in NANO_IDS:
+    processed = 0
+    for cid in ALL_IDS:
         src = os.path.join(PORTRAITS_DIR, f"{cid}.png")
+        cut_path = os.path.join(TEX_DIR, f"cut_{cid}.png")
+        norm_path = os.path.join(TEX_DIR, f"norm_{cid}.png")
+        height_path = os.path.join(TEX_DIR, f"height_{cid}.png")
         if not os.path.exists(src):
-            print(f"SKIP: {cid}", flush=True)
+            print(f"SKIP_MISSING: {cid}", flush=True)
+            continue
+        if (
+            not force
+            and os.path.exists(cut_path)
+            and os.path.exists(norm_path)
+            and os.path.exists(height_path)
+            and os.path.getmtime(cut_path) >= os.path.getmtime(src)
+        ):
+            print(f"CACHED_OK: {cid}", flush=True)
             continue
         im = Image.open(src).convert("RGBA")
-        # Keep max 512px for crisp + fast mobile GLBs
         im.thumbnail((512, 512), Image.Resampling.LANCZOS)
         cut = remove(im, session=session, post_process_mask=True)
         arr = np.array(cut, dtype=np.uint8)
-        # Slightly boost hero color contrast so miniatures pop against dark stone
         rgb_f = arr[:, :, :3].astype(np.float32) / 255.0
         rgb_f = np.clip(np.power(rgb_f, 0.95) * 1.05, 0.0, 1.0)
         arr[:, :, :3] = (rgb_f * 255).astype(np.uint8)
-        # Clean stray low-alpha edge dust
         alpha = arr[:, :, 3]
         alpha[alpha < 20] = 0
         arr[:, :, 3] = alpha
 
-        cut_path = os.path.join(TEX_DIR, f"cut_{cid}.png")
-        norm_path = os.path.join(TEX_DIR, f"norm_{cid}.png")
-        height_path = os.path.join(TEX_DIR, f"height_{cid}.png")
         Image.fromarray(arr, mode="RGBA").save(cut_path)
         build_normal_and_height(arr, norm_path, height_path)
+        processed += 1
         print(f"MATTED_OK: {cid} ({arr.shape[1]}x{arr.shape[0]})", flush=True)
-    print("ALL_CUTOUTS_DONE", flush=True)
+    print(f"ALL_CUTOUTS_DONE (newly matted: {processed})", flush=True)
 
 
 if __name__ == "__main__":
