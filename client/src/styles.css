@@ -234,6 +234,59 @@ button { font-family: inherit; cursor: pointer; border: none; color: inherit; ba
   width: min(1060px, 98vw); padding: 7px 9px;
   display: flex; align-items: stretch; gap: 9px; z-index: 25;
 }
+.hud-bottom.shop-locked {
+  border-color: #f7dc96;
+  box-shadow: 0 0 24px rgba(240, 207, 123, 0.38), inset 0 0 0 1px rgba(247, 220, 150, 0.45);
+}
+
+.interest-badge {
+  font-size: 10px; padding: 1px 5px; border-radius: 3px;
+  background: rgba(201, 154, 58, 0.22); border: 1px solid rgba(240, 207, 123, 0.5);
+  color: #f7dc96; font-weight: 700;
+}
+.interest-pips {
+  display: flex; align-items: center; gap: 3px;
+}
+.interest-pip {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(201, 154, 58, 0.45);
+}
+.interest-pip.lit {
+  background: radial-gradient(circle at 35% 35%, #fff2be, #d49b27);
+  border-color: #f7dc96;
+  box-shadow: 0 0 6px rgba(240, 207, 123, 0.75);
+}
+
+/* ====== CREATURE INSPECTOR CARD ====== */
+.unit-inspector {
+  position: absolute; right: 12px; bottom: 124px; width: 294px;
+  padding: 12px; display: flex; flex-direction: column; gap: 9px; z-index: 42;
+}
+.inspector-portrait {
+  width: 54px; height: 54px; border-radius: 5px; object-fit: cover; flex-shrink: 0;
+  border: 2px solid var(--border-gold); background: #0e0a07;
+}
+.inspector-portrait.cost-1 { border-color: #9e917e; }
+.inspector-portrait.cost-2 { border-color: #4f9458; }
+.inspector-portrait.cost-3 { border-color: #4f7db8; }
+.inspector-portrait.cost-4 { border-color: #9664b8; }
+.inspector-portrait.cost-5 { border-color: #e0b24b; }
+
+.inspector-stats-grid {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px;
+}
+.stat-pill {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 4px 8px; border-radius: 4px; font-size: 12px;
+  background: rgba(12, 9, 6, 0.75); border: 1px solid var(--border-iron);
+}
+.stat-pill span { color: var(--parchment-muted); }
+.stat-pill strong { color: var(--parchment); }
+
+.inspector-ability {
+  padding: 8px 10px; border-radius: 4px;
+  background: rgba(18, 13, 9, 0.88); border: 1px solid rgba(201, 154, 58, 0.36);
+}
 
 .shop-controls { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; min-width: 204px; }
 .xp-bar-wrap { width: 100%; height: 6px; border-radius: 2px; background: rgba(0,0,0,0.6); border: 1px solid rgba(201,154,58,0.28); overflow: hidden; }
@@ -326,5 +379,7 @@ th { font-family: var(--font-display); color: var(--gold-bright); font-weight: 7
   .odds-row { display: none; }
   .shop-card { height: 70px; }
   .selected-banner { bottom: 134px; }
+  .unit-inspector { left: 50%; right: auto; transform: translateX(-50%); bottom: 142px; width: min(310px, 94vw); }
+  .interest-pips { display: none; }
   .sell-drop-zone { height: 128px; }
 }

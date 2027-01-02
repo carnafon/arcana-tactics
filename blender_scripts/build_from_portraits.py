@@ -28,36 +28,42 @@ os.makedirs(MODELS_DIR, exist_ok=True)
 # (id, faction_hex, accent_hex, origin, height, hover_offset, anim_profile)
 # anim_profile: 'winged' | 'floating' | 'heavy' | 'agile' | 'quadruped' | 'standard'
 CREATURES = [
-    # Castillo
+    # Castillo (1g..5g)
     ("halberdier",     "#2563eb", "#e2e8f0", "castillo",   1.28, 0.00, "standard"),
-    ("griffin",        "#2563eb", "#fbbf24", "castillo",   1.28, 0.04, "winged"),
-    ("crusader",       "#2563eb", "#f8fafc", "castillo",   1.32, 0.00, "heavy"),
+    ("marksman",       "#2563eb", "#fde047", "castillo",   1.26, 0.00, "agile"),
+    ("griffin",        "#2563eb", "#fbbf24", "castillo",   1.30, 0.04, "winged"),
+    ("crusader",       "#2563eb", "#f8fafc", "castillo",   1.34, 0.00, "heavy"),
     ("angel",          "#2563eb", "#fef08a", "castillo",   1.42, 0.14, "winged"),
-    # Necropolis
+    # Necropolis (1g..5g)
     ("skeleton",       "#7c3aed", "#c084fc", "necropolis", 1.24, 0.00, "standard"),
     ("zombie",         "#65a30d", "#a855f7", "necropolis", 1.24, 0.00, "heavy"),
     ("vampire",        "#7c3aed", "#ef4444", "necropolis", 1.32, 0.00, "agile"),
     ("lich",           "#7c3aed", "#22d3ee", "necropolis", 1.34, 0.12, "floating"),
-    # Bastion
+    ("ghost_dragon",   "#7c3aed", "#34d399", "necropolis", 1.42, 0.10, "winged"),
+    # Bastion (1g..5g)
     ("centaur",        "#16a34a", "#fbbf24", "bastion",    1.18, 0.00, "quadruped"),
     ("elf",            "#16a34a", "#fde047", "bastion",    1.26, 0.00, "agile"),
     ("treant",         "#15803d", "#a3e635", "bastion",    1.36, 0.00, "heavy"),
-    ("emerald_dragon", "#059669", "#6ee7b7", "bastion",    1.38, 0.04, "winged"),
-    # Infierno
+    ("unicorn",        "#10b981", "#fef08a", "bastion",    1.28, 0.00, "quadruped"),
+    ("emerald_dragon", "#059669", "#6ee7b7", "bastion",    1.42, 0.04, "winged"),
+    # Infierno (1g..5g)
     ("imp",            "#dc2626", "#fb923c", "infierno",   1.14, 0.14, "winged"),
     ("cerberus",       "#991b1b", "#f59e0b", "infierno",   1.12, 0.00, "quadruped"),
-    ("pit_fiend",      "#b91c1c", "#facc15", "infierno",   1.36, 0.00, "heavy"),
+    ("magog",          "#dc2626", "#f97316", "infierno",   1.28, 0.00, "agile"),
+    ("pit_fiend",      "#b91c1c", "#facc15", "infierno",   1.38, 0.00, "heavy"),
     ("archdevil",      "#dc2626", "#ef4444", "infierno",   1.44, 0.04, "winged"),
-    # Torre
+    # Torre (1g..5g)
     ("gremlin",        "#38bdf8", "#fde68a", "torre",      1.08, 0.00, "agile"),
     ("golem",          "#64748b", "#38bdf8", "torre",      1.32, 0.00, "heavy"),
+    ("archmage",       "#2563eb", "#7dd3fc", "torre",      1.32, 0.00, "standard"),
     ("genie",          "#0284c7", "#e0f2fe", "torre",      1.34, 0.14, "floating"),
     ("titan",          "#38bdf8", "#fef08a", "torre",      1.46, 0.00, "heavy"),
-    # Mazmorra
+    # Mazmorra (1g..5g)
     ("harpy",          "#9333ea", "#f472b6", "mazmorra",   1.22, 0.12, "winged"),
     ("beholder",       "#7e22ce", "#e879f9", "mazmorra",   1.16, 0.16, "floating"),
     ("minotaur",       "#9a3412", "#c084fc", "mazmorra",   1.36, 0.00, "heavy"),
-    ("black_dragon",   "#4c1d95", "#c084fc", "mazmorra",   1.42, 0.04, "winged"),
+    ("medusa",         "#6b21a8", "#a3e635", "mazmorra",   1.34, 0.00, "agile"),
+    ("black_dragon",   "#4c1d95", "#c084fc", "mazmorra",   1.44, 0.04, "winged"),
 ]
 
 

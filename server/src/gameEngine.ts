@@ -3,6 +3,7 @@ import {
   BENCH_SIZE,
   BOARD_COLS,
   BOARD_ROWS_PER_PLAYER,
+  computeGoldInterest,
   GamePhase,
   GameSnapshot,
   getUnitSellValue,
@@ -36,6 +37,7 @@ interface MatchPlayer {
   placement?: number;
   units: OwnedUnit[];
   shop: ShopSlot[];
+  shopLocked: boolean;
   rankTier: any;
   rankDivision: any;
   lp: number;
@@ -133,6 +135,7 @@ export class MatchInstance {
         eliminated: false,
         units: [],
         shop: [],
+        shopLocked: false,
         rankTier: p.rankTier ?? 'escudero',
         rankDivision: p.rankDivision ?? 'IV',
         lp: p.lp ?? 0,
@@ -221,6 +224,10 @@ export class MatchInstance {
 
   private startPrepPhase() {
     this.phase = 'prep';
+    // Merge any 3-of-a-kind pairs that waited for combat to finish
+    for (const p of this.players) {
+      if (!p.eliminated) this.tryAutoMerge(p, false);
+    }
     // Run bot AI decisions during prep
     for (const p of this.players) {
       if (p.isBot && !p.eliminated) this.runBotPrep(p);
@@ -345,14 +352,16 @@ export class MatchInstance {
       return;
     }
 
-    // Grant round income + interest + passive XP + fresh shop
+    // Grant round income + 10% interest (up to 50g => max +5g) + passive XP + shop roll (unless locked!)
     this.roundNumber += 1;
     for (const p of stillAlive) {
-      const interest = Math.min(5, Math.floor(p.gold / 10));
+      const interest = computeGoldInterest(p.gold);
       const streakBonus = p.streak >= 5 ? 3 : p.streak >= 3 ? 2 : p.streak >= 2 ? 1 : 0;
       p.gold += 5 + interest + streakBonus;
       this.grantXp(p, 2);
-      p.shop = this.rollShopFor(p.level);
+      if (!p.shopLocked) {
+        p.shop = this.rollShopFor(p.level);
+      }
     }
 
     this.startPrepPhase();
@@ -413,14 +422,14 @@ export class MatchInstance {
     }
   }
 
-  private tryAutoMerge(p: MatchPlayer) {
+  private tryAutoMerge(p: MatchPlayer, benchOnly = false) {
     let merged = true;
     while (merged) {
       merged = false;
       for (const star of [1, 2] as const) {
         const groups = new Map<UnitDefId, OwnedUnit[]>();
         for (const u of p.units) {
-          if (u.star === star) {
+          if (u.star === star && (!benchOnly || u.location === 'bench')) {
             const arr = groups.get(u.defId) ?? [];
             arr.push(u);
             groups.set(u.defId, arr);
@@ -473,8 +482,11 @@ export class MatchInstance {
     if (p.gold < slot.cost) return false;
 
     const benchIdx = this.findFreeBenchIndex(p);
-    const sameCount = p.units.filter((u) => u.defId === slot.defId && u.star === 1).length;
-    if (benchIdx === -1 && sameCount < 2) return false;
+    const samePool =
+      this.phase === 'combat'
+        ? p.units.filter((u) => u.defId === slot.defId && u.star === 1 && u.location === 'bench')
+        : p.units.filter((u) => u.defId === slot.defId && u.star === 1);
+    if (benchIdx === -1 && samePool.length < 2) return false;
 
     p.gold -= slot.cost;
     slot.purchased = true;
@@ -485,7 +497,8 @@ export class MatchInstance {
       location: 'bench',
       benchIndex: benchIdx === -1 ? 0 : benchIdx,
     });
-    this.tryAutoMerge(p);
+    // During combat only auto-merge copies on bench so active board fighters stay intact
+    this.tryAutoMerge(p, this.phase === 'combat');
     this.onUpdate(this);
     return true;
   }
@@ -494,7 +507,16 @@ export class MatchInstance {
     const p = this.players.find((x) => x.id === playerId);
     if (!p || p.eliminated || this.phase === 'finished' || p.gold < 2) return false;
     p.gold -= 2;
+    p.shopLocked = false;
     p.shop = this.rollShopFor(p.level);
+    this.onUpdate(this);
+    return true;
+  }
+
+  toggleShopLock(playerId: string): boolean {
+    const p = this.players.find((x) => x.id === playerId);
+    if (!p || p.eliminated || this.phase === 'finished') return false;
+    p.shopLocked = !p.shopLocked;
     this.onUpdate(this);
     return true;
   }
@@ -514,6 +536,8 @@ export class MatchInstance {
     const idx = p.units.findIndex((u) => u.instanceId === instanceId);
     if (idx === -1) return false;
     const unit = p.units[idx];
+    // Cannot sell a unit actively fighting on the board during combat; bench units CAN be sold anytime!
+    if (this.phase === 'combat' && unit.location === 'board') return false;
     const def = UNITS[unit.defId];
     p.gold += getUnitSellValue(def.cost, unit.star);
     this.returnToPool(unit.defId, unit.star);
@@ -528,10 +552,14 @@ export class MatchInstance {
   ): boolean {
     const p = this.players.find((x) => x.id === playerId);
     if (!p || p.eliminated || this.phase === 'finished') return false;
-    if (this.phase === 'combat' && payload.toLocation === 'board') return false;
 
     const unit = p.units.find((u) => u.instanceId === payload.instanceId);
     if (!unit) return false;
+
+    // During combat, allow full bench-to-bench repositioning & swapping, but keep active board locked!
+    if (this.phase === 'combat' && (payload.toLocation === 'board' || unit.location === 'board')) {
+      return false;
+    }
 
     if (payload.toLocation === 'bench') {
       const targetIdx = payload.benchIndex ?? this.findFreeBenchIndex(p);
@@ -690,6 +718,7 @@ export class MatchInstance {
       phaseDurationMs: this.phaseDurationMs,
       players: publicPlayers,
       myShop: me?.shop ?? [],
+      myShopLocked: Boolean(me?.shopLocked),
       myCombat: this.phase === 'combat' ? this.lastCombats[playerId] : undefined,
       results: this.results,
     };

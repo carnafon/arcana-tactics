@@ -9,24 +9,30 @@ export type UnitDefId =
   | 'imp'
   | 'gremlin'
   | 'harpy'
-  | 'griffin'
+  | 'marksman'
+  | 'zombie'
   | 'elf'
   | 'cerberus'
-  | 'zombie'
   | 'golem'
   | 'beholder'
-  | 'crusader'
+  | 'griffin'
   | 'vampire'
   | 'treant'
-  | 'pit_fiend'
+  | 'magog'
+  | 'archmage'
   | 'minotaur'
+  | 'crusader'
   | 'lich'
-  | 'emerald_dragon'
+  | 'unicorn'
+  | 'pit_fiend'
   | 'genie'
-  | 'black_dragon'
+  | 'medusa'
   | 'angel'
+  | 'ghost_dragon'
+  | 'emerald_dragon'
   | 'archdevil'
-  | 'titan';
+  | 'titan'
+  | 'black_dragon';
 
 export interface UnitStats {
   hp: number;
@@ -172,6 +178,7 @@ export interface GameSnapshot {
   phaseDurationMs: number;
   players: PlayerPublicState[];
   myShop: ShopSlot[];
+  myShopLocked: boolean;
   myCombat?: MatchCombatSnapshot;
   combats?: Record<string, MatchCombatSnapshot>;
   results?: {

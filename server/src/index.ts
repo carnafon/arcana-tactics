@@ -403,6 +403,10 @@ io.on('connection', (socket) => {
     const m = matches.get(userToMatch.get(user.id) || '');
     m?.rerollShop(user.id);
   });
+  socket.on('game:toggleLock', () => {
+    const m = matches.get(userToMatch.get(user.id) || '');
+    m?.toggleShopLock(user.id);
+  });
   socket.on('game:buyXp', () => {
     const m = matches.get(userToMatch.get(user.id) || '');
     m?.buyXp(user.id);

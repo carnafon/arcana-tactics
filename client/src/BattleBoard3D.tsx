@@ -12,8 +12,27 @@ import {
   GamePhase,
   MatchCombatSnapshot,
   OwnedUnit,
+  UnitDefId,
   UNITS,
 } from '../../shared/src';
+
+export interface InspectedUnitInfo {
+  instanceId: string;
+  defId: UnitDefId;
+  star: 1 | 2 | 3;
+  team: 'home' | 'away';
+  location: 'bench' | 'board' | 'combat';
+  canSell: boolean;
+  liveHp?: number;
+  liveMaxHp?: number;
+  liveShield?: number;
+  liveMana?: number;
+  liveManaMax?: number;
+  liveAttack?: number;
+  liveAttackSpeed?: number;
+  liveArmor?: number;
+  liveRange?: number;
+}
 
 interface Props {
   phase: GamePhase;
@@ -32,6 +51,7 @@ interface Props {
   }) => void;
   onSellUnit: (instanceId: string) => void;
   onDragSellState?: (unit: OwnedUnit | null, isOverSell: boolean) => void;
+  onInspectUnit?: (info: InspectedUnitInfo | null) => void;
 }
 
 interface OverheadItem {
@@ -47,6 +67,7 @@ interface OverheadItem {
   team: 'home' | 'away';
   name: string;
   alive: boolean;
+  isBench: boolean;
 }
 
 interface FloatingBadge {
@@ -190,6 +211,7 @@ export const BattleBoard3D: React.FC<Props> = ({
   onMoveUnit,
   onSellUnit,
   onDragSellState,
+  onInspectUnit,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const [overheads, setOverheads] = useState<OverheadItem[]>([]);
@@ -198,8 +220,8 @@ export const BattleBoard3D: React.FC<Props> = ({
   const stateRef = useRef({ phase, boardUnits, benchUnits, combat, scouting, selectedUnitId });
   stateRef.current = { phase, boardUnits, benchUnits, combat, scouting, selectedUnitId };
 
-  const callbacksRef = useRef({ onSelectUnit, onMoveUnit, onSellUnit, onDragSellState });
-  callbacksRef.current = { onSelectUnit, onMoveUnit, onSellUnit, onDragSellState };
+  const callbacksRef = useRef({ onSelectUnit, onMoveUnit, onSellUnit, onDragSellState, onInspectUnit });
+  callbacksRef.current = { onSelectUnit, onMoveUnit, onSellUnit, onDragSellState, onInspectUnit };
 
   useEffect(() => {
     const container = mountRef.current;
@@ -576,7 +598,7 @@ export const BattleBoard3D: React.FC<Props> = ({
       hitbox.position.y = 0.72;
       hitbox.userData = { unitId: id, team };
       group.add(hitbox);
-      if (team === 'home') unitHitboxes.push(hitbox);
+      unitHitboxes.push(hitbox);
 
       const scale = star === 3 ? 1.32 : star === 2 ? 1.15 : 1.0;
       const ringColor = team === 'away' ? 0xf87171 : star === 3 ? 0xfacc15 : star === 2 ? 0xe2e8f0 : 0x38bdf8;
@@ -685,6 +707,15 @@ export const BattleBoard3D: React.FC<Props> = ({
     const simUnits = new Map<string, CombatUnitState>();
     let localFloaters: Array<{ id: string; world: THREE.Vector3; text: string; color: string; born: number }> = [];
 
+    function removeMeshById(id: string) {
+      const m = meshes.get(id);
+      if (!m) return;
+      const hbIdx = unitHitboxes.findIndex((h) => h.userData?.unitId === id);
+      if (hbIdx !== -1) unitHitboxes.splice(hbIdx, 1);
+      unitsGroup.remove(m.group);
+      meshes.delete(id);
+    }
+
     function syncPrepMeshes() {
       const { boardUnits: bUnits, benchUnits: bnUnits } = stateRef.current;
       const desired = new Set<string>();
@@ -699,10 +730,7 @@ export const BattleBoard3D: React.FC<Props> = ({
         desired.add(u.instanceId);
         const existing = meshes.get(u.instanceId);
         if (!existing || existing.star !== u.star) {
-          if (existing) {
-            unitsGroup.remove(existing.group);
-            meshes.delete(u.instanceId);
-          }
+          if (existing) removeMeshById(u.instanceId);
           meshes.set(u.instanceId, createUnitMesh(u.instanceId, u.defId, u.star, 'home', pos));
         } else {
           existing.targetPos.copy(pos);
@@ -710,12 +738,33 @@ export const BattleBoard3D: React.FC<Props> = ({
           existing.group.visible = true;
         }
       }
-      for (const [id, m] of meshes.entries()) {
-        if (!desired.has(id)) {
-          const hbIdx = unitHitboxes.findIndex((h) => h.userData?.unitId === id);
-          if (hbIdx !== -1) unitHitboxes.splice(hbIdx, 1);
-          unitsGroup.remove(m.group);
-          meshes.delete(id);
+      for (const [id] of Array.from(meshes.entries())) {
+        if (!desired.has(id)) removeMeshById(id);
+      }
+    }
+
+    // Keeps bench units 100% live during combat (newly bought, upgraded, sold, or dragged on bench!)
+    function syncCombatBenchMeshes() {
+      const { benchUnits: bnUnits } = stateRef.current;
+      const desiredBench = new Set<string>();
+      for (const u of bnUnits) {
+        if (u.benchIndex === undefined) continue;
+        desiredBench.add(u.instanceId);
+        const pos = benchToWorld(u.benchIndex);
+        const existing = meshes.get(u.instanceId);
+        if (!existing || existing.star !== u.star) {
+          if (existing) removeMeshById(u.instanceId);
+          meshes.set(u.instanceId, createUnitMesh(u.instanceId, u.defId, u.star, 'home', pos));
+        } else {
+          existing.targetPos.copy(pos);
+          existing.alive = true;
+          existing.group.visible = true;
+        }
+      }
+      for (const [id] of Array.from(meshes.entries())) {
+        // Only clean up non-combat (bench) meshes that no longer exist on the bench
+        if (!simUnits.has(id) && !desiredBench.has(id)) {
+          removeMeshById(id);
         }
       }
     }
@@ -729,15 +778,11 @@ export const BattleBoard3D: React.FC<Props> = ({
       combatStartMs = performance.now();
       localFloaters = [];
 
-      for (const u of stateRef.current.benchUnits) {
-        if (u.benchIndex !== undefined) {
-          meshes.set(u.instanceId, createUnitMesh(u.instanceId, u.defId, u.star, 'home', benchToWorld(u.benchIndex)));
-        }
-      }
       for (const cu of combatSnap.units) {
         simUnits.set(cu.instanceId, { ...cu });
         meshes.set(cu.instanceId, createUnitMesh(cu.instanceId, cu.defId, cu.star, cu.team, gridToWorld(cu.row, cu.col)));
       }
+      syncCombatBenchMeshes();
     }
 
     function applyCombatEvent(ev: CombatEvent) {
@@ -841,6 +886,56 @@ export const BattleBoard3D: React.FC<Props> = ({
       return hits.length > 0 ? hits[0].object.userData : null;
     }
 
+    function pickAnyMeshId(clientX: number, clientY: number): string | null {
+      updateRay(clientX, clientY);
+      const uHits = raycaster.intersectObjects(unitHitboxes, false);
+      if (uHits.length > 0) {
+        const uid = uHits[0].object.userData?.unitId as string | undefined;
+        if (uid && meshes.has(uid) && meshes.get(uid)!.group.visible) return uid;
+      }
+      return null;
+    }
+
+    function buildInspectInfoFromMeshId(uid: string): InspectedUnitInfo | null {
+      const sim = simUnits.get(uid);
+      if (sim && stateRef.current.phase === 'combat' && !stateRef.current.scouting) {
+        return {
+          instanceId: sim.instanceId,
+          defId: sim.defId,
+          star: sim.star,
+          team: sim.team,
+          location: 'combat',
+          canSell: false,
+          liveHp: sim.hp,
+          liveMaxHp: sim.maxHp,
+          liveShield: sim.shield,
+          liveMana: sim.mana,
+          liveManaMax: sim.manaMax,
+          liveAttack: sim.attack,
+          liveAttackSpeed: sim.attackSpeed,
+          liveArmor: sim.armor,
+          liveRange: sim.range,
+        };
+      }
+      const owned =
+        stateRef.current.benchUnits.find((u) => u.instanceId === uid) ||
+        stateRef.current.boardUnits.find((u) => u.instanceId === uid);
+      if (owned) {
+        const canSell =
+          !stateRef.current.scouting &&
+          (owned.location === 'bench' || stateRef.current.phase === 'prep');
+        return {
+          instanceId: owned.instanceId,
+          defId: owned.defId,
+          star: owned.star,
+          team: 'home',
+          location: owned.location,
+          canSell,
+        };
+      }
+      return null;
+    }
+
     function pickOwnedUnit(clientX: number, clientY: number): OwnedUnit | undefined {
       updateRay(clientX, clientY);
       // 1. Check invisible unit body hitboxes first (so grabbing wings/head/torso works!)
@@ -849,7 +944,9 @@ export const BattleBoard3D: React.FC<Props> = ({
         const uid = uHits[0].object.userData?.unitId;
         const found =
           stateRef.current.benchUnits.find((u) => u.instanceId === uid) ||
-          stateRef.current.boardUnits.find((u) => u.instanceId === uid);
+          (stateRef.current.phase === 'prep'
+            ? stateRef.current.boardUnits.find((u) => u.instanceId === uid)
+            : undefined);
         if (found) return found;
       }
       // 2. Fall back to tile underneath
@@ -873,7 +970,7 @@ export const BattleBoard3D: React.FC<Props> = ({
     function findOwnedAtTile(data: any): OwnedUnit | undefined {
       if (!data) return undefined;
       if (data.kind === 'bench') return stateRef.current.benchUnits.find((u) => u.benchIndex === data.benchIndex);
-      if (data.kind === 'board' && data.row >= BOARD_ROWS_PER_PLAYER) {
+      if (data.kind === 'board' && data.row >= BOARD_ROWS_PER_PLAYER && stateRef.current.phase === 'prep') {
         return stateRef.current.boardUnits.find(
           (u) => u.row === data.row - BOARD_ROWS_PER_PLAYER && u.col === data.col
         );
@@ -882,13 +979,24 @@ export const BattleBoard3D: React.FC<Props> = ({
     }
 
     function onPointerDown(e: PointerEvent) {
-      if (stateRef.current.scouting) return;
+      const clickedMeshId = pickAnyMeshId(e.clientX, e.clientY);
+
+      if (stateRef.current.scouting) {
+        if (clickedMeshId) {
+          callbacksRef.current.onInspectUnit?.(buildInspectInfoFromMeshId(clickedMeshId));
+        } else {
+          callbacksRef.current.onInspectUnit?.(null);
+        }
+        return;
+      }
+
       const occupant = pickOwnedUnit(e.clientX, e.clientY);
       const data = pickTile(e.clientX, e.clientY);
 
-      if (e.button === 2 && occupant) {
+      if (e.button === 2 && occupant && (occupant.location === 'bench' || stateRef.current.phase === 'prep')) {
         callbacksRef.current.onSellUnit(occupant.instanceId);
         callbacksRef.current.onSelectUnit(null);
+        callbacksRef.current.onInspectUnit?.(null);
         return;
       }
 
@@ -900,10 +1008,21 @@ export const BattleBoard3D: React.FC<Props> = ({
         dragHoverTile = null;
         dragHoverPos = null;
         callbacksRef.current.onSelectUnit(occupant.instanceId);
+        callbacksRef.current.onInspectUnit?.(buildInspectInfoFromMeshId(occupant.instanceId));
         return;
       }
 
-      // Tap-to-place if a unit was already selected
+      // Clicking any fighting combatant (ally or enemy) during battle opens its Inspector Card!
+      if (clickedMeshId) {
+        const info = buildInspectInfoFromMeshId(clickedMeshId);
+        if (info) {
+          callbacksRef.current.onInspectUnit?.(info);
+          callbacksRef.current.onSelectUnit(null);
+          return;
+        }
+      }
+
+      // Tap-to-place if a unit was already selected (works bench->bench during combat too!)
       const selId = stateRef.current.selectedUnitId;
       if (selId && data) {
         if (data.kind === 'bench') {
@@ -917,8 +1036,10 @@ export const BattleBoard3D: React.FC<Props> = ({
           });
         }
         callbacksRef.current.onSelectUnit(null);
+        callbacksRef.current.onInspectUnit?.(null);
       } else {
         callbacksRef.current.onSelectUnit(null);
+        callbacksRef.current.onInspectUnit?.(null);
       }
     }
 
@@ -953,6 +1074,7 @@ export const BattleBoard3D: React.FC<Props> = ({
       if (e.clientY >= getSellZoneY()) {
         callbacksRef.current.onSellUnit(unit.instanceId);
         callbacksRef.current.onSelectUnit(null);
+        callbacksRef.current.onInspectUnit?.(null);
         return;
       }
 
@@ -1026,6 +1148,8 @@ export const BattleBoard3D: React.FC<Props> = ({
           activeCombatKey = key;
           syncCombatInit(curCombat);
         }
+        // Always sync bench during combat so newly bought/moved/sold bench units appear instantly!
+        syncCombatBenchMeshes();
         const elapsed = now - combatStartMs;
         while (nextEventIdx < curCombat.events.length && curCombat.events[nextEventIdx].t <= elapsed) {
           applyCombatEvent(curCombat.events[nextEventIdx]);
@@ -1058,6 +1182,9 @@ export const BattleBoard3D: React.FC<Props> = ({
         if (dragHoverTile?.kind === 'bench' && dragHoverTile.benchIndex === bi) {
           mat.emissive.setHex(0xd99b26);
           mat.emissiveIntensity = 0.65;
+        } else if (selId && !stateRef.current.scouting) {
+          mat.emissive.setHex(0x8c6222);
+          mat.emissiveIntensity = 0.22;
         } else {
           mat.emissive.setHex(0x000000);
           mat.emissiveIntensity = 0;
@@ -1148,7 +1275,7 @@ export const BattleBoard3D: React.FC<Props> = ({
         for (const [, m] of meshes.entries()) {
           if (!m.alive || !m.group.visible) continue;
           const sim = simUnits.get(m.id);
-          if (curPhase === 'combat' && curCombat && !sim) continue;
+          const isBench = curPhase === 'combat' && Boolean(curCombat) && !sim;
           projVec.copy(m.group.position).add(new THREE.Vector3(0, 1.48, 0)).project(camera);
           if (projVec.z > 1) continue;
           const def = UNITS[m.defId as keyof typeof UNITS];
@@ -1165,6 +1292,7 @@ export const BattleBoard3D: React.FC<Props> = ({
             team: m.team,
             name: def.name,
             alive: m.alive,
+            isBench,
           });
         }
         setOverheads(items);
@@ -1214,16 +1342,20 @@ export const BattleBoard3D: React.FC<Props> = ({
               >
                 {'★'.repeat(it.star)}
               </span>
-              <div className="overhead-hp">
-                <div
-                  className="overhead-hp-fill"
-                  style={{ width: `${hpPct}%`, background: it.team === 'away' ? '#ef4444' : '#22c55e' }}
-                />
-              </div>
-              {phase === 'combat' && (
-                <div className="overhead-mana">
-                  <div className="overhead-mana-fill" style={{ width: `${manaPct}%` }} />
-                </div>
+              {!it.isBench && (
+                <>
+                  <div className="overhead-hp">
+                    <div
+                      className="overhead-hp-fill"
+                      style={{ width: `${hpPct}%`, background: it.team === 'away' ? '#ef4444' : '#22c55e' }}
+                    />
+                  </div>
+                  {phase === 'combat' && (
+                    <div className="overhead-mana">
+                      <div className="overhead-mana-fill" style={{ width: `${manaPct}%` }} />
+                    </div>
+                  )}
+                </>
               )}
             </div>
           );

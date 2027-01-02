@@ -28,24 +28,30 @@ ALL_IDS = [
     "imp",
     "gremlin",
     "harpy",
-    "griffin",
+    "marksman",
+    "zombie",
     "elf",
     "cerberus",
-    "zombie",
     "golem",
     "beholder",
-    "crusader",
+    "griffin",
     "vampire",
     "treant",
-    "pit_fiend",
+    "magog",
+    "archmage",
     "minotaur",
+    "crusader",
     "lich",
-    "emerald_dragon",
+    "unicorn",
+    "pit_fiend",
     "genie",
-    "black_dragon",
+    "medusa",
     "angel",
+    "ghost_dragon",
+    "emerald_dragon",
     "archdevil",
     "titan",
+    "black_dragon",
 ]
 
 
@@ -102,8 +108,37 @@ def main():
             continue
         im = Image.open(src).convert("RGBA")
         im.thumbnail((512, 512), Image.Resampling.LANCZOS)
+        orig_arr = np.array(im, dtype=np.uint8)
         cut = remove(im, session=session, post_process_mask=True)
         arr = np.array(cut, dtype=np.uint8)
+
+        # Rescue thin glowing staffs, flames & arms that u2net sometimes clips against dark studio backdrops
+        if cid == "archmage":
+            orig_rgb = orig_arr[:, :, :3].astype(np.float32) / 255.0
+            h_i, w_i = orig_rgb.shape[:2]
+            corners = np.concatenate([
+                orig_rgb[:16, :16].reshape(-1, 3),
+                orig_rgb[:16, -16:].reshape(-1, 3),
+            ], axis=0)
+            bg_c = np.median(corners, axis=0)
+            dist = np.linalg.norm(orig_rgb - bg_c[None, None, :], axis=2)
+            y_grid = np.linspace(0, 1, h_i)[:, None]
+            rescue = (dist > 0.15) & (y_grid < 0.96)
+            rescue_soft = gaussian_filter(rescue.astype(np.float32), sigma=0.7)
+            rescued_alpha = np.clip((rescue_soft - 0.25) / 0.55, 0.0, 1.0) * 255.0
+            arr[:, :, :3] = orig_arr[:, :, :3]
+            arr[:, :, 3] = np.maximum(arr[:, :, 3], rescued_alpha.astype(np.uint8))
+        elif cid == "magog":
+            orig_rgb = orig_arr[:, :, :3].astype(np.float32) / 255.0
+            # Rescue ONLY warm orange/gold flames & demon arms (high R-B saturation), never neutral grey background!
+            warmth = orig_rgb[:, :, 0] - orig_rgb[:, :, 2]
+            luma = 0.299 * orig_rgb[:, :, 0] + 0.587 * orig_rgb[:, :, 1] + 0.114 * orig_rgb[:, :, 2]
+            rescue = (warmth > 0.16) & (luma > 0.18)
+            rescue_soft = gaussian_filter(rescue.astype(np.float32), sigma=0.8)
+            rescued_alpha = np.clip((rescue_soft - 0.22) / 0.55, 0.0, 1.0) * 255.0
+            arr[:, :, :3] = orig_arr[:, :, :3]
+            arr[:, :, 3] = np.maximum(arr[:, :, 3], rescued_alpha.astype(np.uint8))
+
         rgb_f = arr[:, :, :3].astype(np.float32) / 255.0
         rgb_f = np.clip(np.power(rgb_f, 0.95) * 1.05, 0.0, 1.0)
         arr[:, :, :3] = (rgb_f * 255).astype(np.uint8)

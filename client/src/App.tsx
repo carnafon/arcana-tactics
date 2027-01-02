@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import {
+  computeGoldInterest,
   formatRank,
   GameSnapshot,
+  getStarMultiplier,
   getTierInfo,
   getUnitSellValue,
   MATCHMAKING_WAIT_SECONDS,
@@ -17,7 +19,7 @@ import {
   UNITS,
   UserProfile,
 } from '../../shared/src';
-import { BattleBoard3D } from './BattleBoard3D';
+import { BattleBoard3D, InspectedUnitInfo } from './BattleBoard3D';
 
 declare global {
   interface Window {
@@ -57,6 +59,7 @@ export default function App() {
   const [game, setGame] = useState<GameSnapshot | null>(null);
   const [scoutId, setScoutId] = useState<string | null>(null);
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
+  const [inspectedUnit, setInspectedUnit] = useState<InspectedUnitInfo | null>(null);
   const [hoveredTrait, setHoveredTrait] = useState<TraitId | null>(null);
   const [dragUnit, setDragUnit] = useState<OwnedUnit | null>(null);
   const [isOverSell, setIsOverSell] = useState(false);
@@ -232,11 +235,14 @@ export default function App() {
       const k = e.key.toLowerCase();
       if (k === 'd') socketRef.current?.emit('game:reroll');
       else if (k === 'f') socketRef.current?.emit('game:buyXp');
+      else if (k === 'l') socketRef.current?.emit('game:toggleLock');
       else if (k === 'e' && selectedUnitId) {
         socketRef.current?.emit('game:sell', selectedUnitId);
         setSelectedUnitId(null);
+        setInspectedUnit(null);
       } else if (k === 'escape') {
         setSelectedUnitId(null);
+        setInspectedUnit(null);
         setHoveredTrait(null);
       }
     };
@@ -284,14 +290,23 @@ export default function App() {
     return scoutId ? game.players.find((p) => p.id === scoutId) ?? me : me;
   }, [game, scoutId, me]);
 
-  const selectedUnit = useMemo(() => {
-    if (!me || !selectedUnitId) return null;
-    return (
-      me.boardUnits.find((u) => u.instanceId === selectedUnitId) ||
-      me.benchUnits.find((u) => u.instanceId === selectedUnitId) ||
-      null
-    );
-  }, [me, selectedUnitId]);
+  // Keep inspected owned unit synced if it upgrades stars or gets sold/merged
+  useEffect(() => {
+    if (!inspectedUnit || !me || inspectedUnit.location === 'combat') return;
+    const live =
+      me.boardUnits.find((u) => u.instanceId === inspectedUnit.instanceId) ||
+      me.benchUnits.find((u) => u.instanceId === inspectedUnit.instanceId);
+    if (!live) {
+      setInspectedUnit(null);
+    } else if (live.star !== inspectedUnit.star || live.location !== inspectedUnit.location) {
+      setInspectedUnit({
+        ...inspectedUnit,
+        star: live.star,
+        location: live.location,
+        canSell: live.location === 'bench' || game?.phase === 'prep',
+      });
+    }
+  }, [me, game?.phase, inspectedUnit]);
 
   const leaveMatchToMenu = () => {
     activeMatchIdRef.current = null;
@@ -299,6 +314,7 @@ export default function App() {
     setGame(null);
     setScoutId(null);
     setSelectedUnitId(null);
+    setInspectedUnit(null);
     setHoveredTrait(null);
     setDragUnit(null);
     setIsOverSell(false);
@@ -375,6 +391,7 @@ export default function App() {
             setDragUnit(u);
             setIsOverSell(over);
           }}
+          onInspectUnit={setInspectedUnit}
         />
 
         {/* Top Round Bar */}
@@ -506,30 +523,116 @@ export default function App() {
           ))}
         </div>
 
-        {/* Selected Unit Quick Action Bar */}
-        {selectedUnit && !isScouting && !dragUnit && (
-          <div className="selected-banner panel panel-gold">
-            <img
-              src={`/portraits/${selectedUnit.defId}.png`}
-              alt={UNITS[selectedUnit.defId].name}
-              style={{ width: 28, height: 28, borderRadius: 6, objectFit: 'cover' }}
-            />
-            <span>
-              <strong>{UNITS[selectedUnit.defId].name}</strong> {'★'.repeat(selectedUnit.star)}
-            </span>
-            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Arrastra abajo o pulsa:</span>
-            <button
-              className="btn btn-danger"
-              style={{ padding: '4px 10px', fontSize: 12 }}
-              onClick={() => {
-                socketRef.current?.emit('game:sell', selectedUnit.instanceId);
-                setSelectedUnitId(null);
-              }}
-            >
-              Vender (+{getUnitSellValue(UNITS[selectedUnit.defId].cost, selectedUnit.star)}g)
-            </button>
-          </div>
-        )}
+        {/* Creature Ability & Stats Inspector Panel (opens whenever you click any creature!) */}
+        {inspectedUnit && !dragUnit && (() => {
+          const def = UNITS[inspectedUnit.defId];
+          if (!def) return null;
+          const mult = getStarMultiplier(inspectedUnit.star);
+          const maxHp = inspectedUnit.liveMaxHp ?? Math.round(def.stats.hp * mult.hp);
+          const curHp = inspectedUnit.liveHp ?? maxHp;
+          const atk = inspectedUnit.liveAttack ?? Math.round(def.stats.attack * mult.atk);
+          const aspd = inspectedUnit.liveAttackSpeed ?? def.stats.attackSpeed;
+          const armor = inspectedUnit.liveArmor ?? def.stats.armor;
+          const range = inspectedUnit.liveRange ?? def.stats.range;
+          const manaMax = inspectedUnit.liveManaMax ?? def.stats.manaMax;
+          const curMana = inspectedUnit.liveMana ?? def.stats.startMana;
+          const abPower = Math.round(def.abilityPower * mult.ability);
+          const sellVal = getUnitSellValue(def.cost, inspectedUnit.star);
+
+          return (
+            <div className="unit-inspector panel panel-gold">
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                <img
+                  src={`/portraits/${def.id}.png`}
+                  alt={def.name}
+                  className={`inspector-portrait cost-${def.cost}`}
+                />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <span className="font-display" style={{ fontWeight: 800, fontSize: 15, color: 'var(--gold-bright)' }}>
+                      {def.name}
+                    </span>
+                    <button
+                      className="btn btn-ghost"
+                      style={{ padding: '2px 7px', fontSize: 11 }}
+                      onClick={() => {
+                        setInspectedUnit(null);
+                        setSelectedUnitId(null);
+                      }}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, marginTop: 2 }}>
+                    <span style={{ color: inspectedUnit.star === 3 ? '#facc15' : inspectedUnit.star === 2 ? '#e2e8f0' : '#b8a37c' }}>
+                      {'★'.repeat(inspectedUnit.star)}
+                    </span>
+                    <span style={{ color: COST_COLORS[def.cost - 1], fontWeight: 700 }}>{def.cost}g</span>
+                    <span style={{ color: '#cbd5e1' }}>
+                      {TRAITS[def.origin].icon} {TRAITS[def.origin].name} · {TRAITS[def.unitClass].icon} {TRAITS[def.unitClass].name}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="inspector-stats-grid">
+                <div className="stat-pill">
+                  <span>❤️ Vida</span>
+                  <strong>{inspectedUnit.location === 'combat' ? `${curHp}/${maxHp}` : maxHp}</strong>
+                </div>
+                <div className="stat-pill">
+                  <span>💧 Maná</span>
+                  <strong>{curMana}/{manaMax}</strong>
+                </div>
+                <div className="stat-pill">
+                  <span>⚔️ Ataque</span>
+                  <strong>{atk}</strong>
+                </div>
+                <div className="stat-pill">
+                  <span>⚡ Vel. Atq.</span>
+                  <strong>{aspd.toFixed(2)}/s</strong>
+                </div>
+                <div className="stat-pill">
+                  <span>🛡️ Armadura</span>
+                  <strong>{armor}</strong>
+                </div>
+                <div className="stat-pill">
+                  <span>🎯 Alcance</span>
+                  <strong>{range === 1 ? '1 (Mele)' : `${range} cas.`}</strong>
+                </div>
+              </div>
+
+              <div className="inspector-ability">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}>
+                  <span className="font-display" style={{ fontWeight: 700, fontSize: 13, color: def.accentColor }}>
+                    ✨ {def.abilityName}
+                  </span>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold-bright)' }}>Poder: {abPower}</span>
+                </div>
+                <div style={{ fontSize: 13, color: '#e5d8bc', lineHeight: 1.3 }}>{def.abilityDesc}</div>
+              </div>
+
+              {inspectedUnit.canSell && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>
+                    {game.phase === 'combat' ? 'Mueve por el banquillo o arrastra abajo' : 'Arrastra para mover o abajo para vender'}
+                  </span>
+                  <button
+                    className="btn btn-danger"
+                    style={{ padding: '4px 10px', fontSize: 11 }}
+                    onClick={() => {
+                      socketRef.current?.emit('game:sell', inspectedUnit.instanceId);
+                      setSelectedUnitId(null);
+                      setInspectedUnit(null);
+                    }}
+                  >
+                    Vender (+{sellVal}g)
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Eliminated Banner — lets defeated players return cleanly to the main menu anytime! */}
         {me.eliminated && game.phase !== 'finished' && (
@@ -554,77 +657,105 @@ export default function App() {
           </div>
         )}
 
-        {/* Bottom Compact Shop + TFT XP Bar */}
-        {!(dragUnit && isOverSell) && (
-          <div className="hud-bottom panel panel-gold">
-            <div className="shop-controls">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
-                <span style={{ color: 'var(--gold-bright)', fontWeight: 800 }}>🪙 {me.gold}g</span>
-                <span style={{ color: '#bae6fd', fontWeight: 700 }}>
-                  Nv.{me.level} · {me.level >= 9 ? 'MAX' : `${me.xp}/${me.xpToNext} XP`}
-                </span>
-              </div>
-              <div className="xp-bar-wrap">
-                <div className="xp-bar-fill" style={{ width: `${xpPct}%` }} />
-              </div>
-              <div className="odds-row">
-                {odds.map((o, idx) => (
-                  <span key={idx} style={{ color: COST_COLORS[idx] }}>
-                    {Math.round(o * 100)}%
-                  </span>
-                ))}
-                <span style={{ color: '#94a3b8' }}>({me.boardUnits.length}/{me.level})</span>
-              </div>
-              <div style={{ display: 'flex', gap: 5 }}>
-                <button
-                  className="btn btn-arcane"
-                  style={{ flex: 1, padding: '6px 6px', fontSize: 11 }}
-                  disabled={me.gold < 4 || me.level >= 9}
-                  onClick={() => socketRef.current?.emit('game:buyXp')}
-                >
-                  +4 XP · 4g (F)
-                </button>
-                <button
-                  className="btn btn-primary"
-                  style={{ flex: 1, padding: '6px 6px', fontSize: 11 }}
-                  disabled={me.gold < 2}
-                  onClick={() => socketRef.current?.emit('game:reroll')}
-                >
-                  🎲 2g (D)
-                </button>
-              </div>
-            </div>
-
-            <div className="shop-cards">
-              {game.myShop.map((slot) => {
-                const def = slot.defId && !slot.purchased ? UNITS[slot.defId] : null;
-                if (!def) return <div key={slot.slotIndex} className="shop-card empty" />;
-                return (
-                  <button
-                    key={slot.slotIndex}
-                    className={`shop-card cost-${def.cost}`}
-                    disabled={me.gold < def.cost}
-                    onClick={() => socketRef.current?.emit('game:buy', slot.slotIndex)}
+        {/* Bottom Compact Shop + TFT XP Bar + 10% Interest (max 50g) + Shop Lock */}
+        {!(dragUnit && isOverSell) && (() => {
+          const interest = computeGoldInterest(me.gold);
+          return (
+            <div className={`hud-bottom panel panel-gold ${game.myShopLocked ? 'shop-locked' : ''}`}>
+              <div className="shop-controls">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+                  <span
+                    style={{ color: 'var(--gold-bright)', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                    title="Interés: obtienes el 10% de tu oro cada ronda hasta un máximo de 50g (+5g de interés)."
                   >
-                    <img src={`/portraits/${def.id}.png`} alt={def.name} />
-                    <div className="shop-card-overlay">
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
-                        <span style={{ fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {def.name}
-                        </span>
-                        <span style={{ color: 'var(--gold-bright)', fontWeight: 800, marginLeft: 4 }}>{def.cost}g</span>
-                      </div>
-                      <div style={{ display: 'flex', gap: 5, fontSize: 10, color: '#cbd5e1' }}>
-                        <span>{TRAITS[def.origin].icon} {TRAITS[def.origin].name}</span>
-                        <span>{TRAITS[def.unitClass].icon} {TRAITS[def.unitClass].name}</span>
-                      </div>
-                    </div>
+                    🪙 {me.gold}g
+                    <span className="interest-badge">+{interest}</span>
+                  </span>
+                  <span style={{ color: '#bae6fd', fontWeight: 700 }}>
+                    Nv.{me.level} · {me.level >= 9 ? 'MAX' : `${me.xp}/${me.xpToNext}`}
+                  </span>
+                </div>
+                <div
+                  className="interest-pips"
+                  title={`Interés por oro: ${interest}/5 (10% hasta 50g máximo)`}
+                >
+                  {[1, 2, 3, 4, 5].map((pip) => (
+                    <span key={pip} className={`interest-pip ${interest >= pip ? 'lit' : ''}`} />
+                  ))}
+                  <span style={{ fontSize: 10, color: 'var(--parchment-muted)', marginLeft: 4 }}>
+                    Interés {interest * 10 > 0 ? `+${interest}g` : '0g'} (máx 50g)
+                  </span>
+                </div>
+                <div className="xp-bar-wrap">
+                  <div className="xp-bar-fill" style={{ width: `${xpPct}%` }} />
+                </div>
+                <div className="odds-row">
+                  {odds.map((o, idx) => (
+                    <span key={idx} style={{ color: COST_COLORS[idx] }}>
+                      {Math.round(o * 100)}%
+                    </span>
+                  ))}
+                  <span style={{ color: '#94a3b8' }}>({me.boardUnits.length}/{me.level})</span>
+                </div>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button
+                    className="btn btn-arcane"
+                    style={{ flex: 1, padding: '5px 5px', fontSize: 11 }}
+                    disabled={me.gold < 4 || me.level >= 9}
+                    onClick={() => socketRef.current?.emit('game:buyXp')}
+                  >
+                    +4 XP (F)
                   </button>
-                );
-              })}
+                  <button
+                    className="btn btn-primary"
+                    style={{ flex: 1, padding: '5px 5px', fontSize: 11 }}
+                    disabled={me.gold < 2}
+                    onClick={() => socketRef.current?.emit('game:reroll')}
+                  >
+                    🎲 2g (D)
+                  </button>
+                  <button
+                    className={`btn ${game.myShopLocked ? 'btn-primary' : 'btn-ghost'}`}
+                    style={{ padding: '5px 8px', fontSize: 12 }}
+                    title={game.myShopLocked ? 'Desbloquear tienda (L)' : 'Bloquear tienda para la siguiente ronda (L)'}
+                    onClick={() => socketRef.current?.emit('game:toggleLock')}
+                  >
+                    {game.myShopLocked ? '🔒' : '🔓'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="shop-cards">
+                {game.myShop.map((slot) => {
+                  const def = slot.defId && !slot.purchased ? UNITS[slot.defId] : null;
+                  if (!def) return <div key={slot.slotIndex} className="shop-card empty" />;
+                  return (
+                    <button
+                      key={slot.slotIndex}
+                      className={`shop-card cost-${def.cost}`}
+                      disabled={me.gold < def.cost}
+                      onClick={() => socketRef.current?.emit('game:buy', slot.slotIndex)}
+                    >
+                      <img src={`/portraits/${def.id}.png`} alt={def.name} />
+                      <div className="shop-card-overlay">
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
+                          <span style={{ fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {def.name}
+                          </span>
+                          <span style={{ color: 'var(--gold-bright)', fontWeight: 800, marginLeft: 4 }}>{def.cost}g</span>
+                        </div>
+                        <div style={{ display: 'flex', gap: 5, fontSize: 10, color: '#cbd5e1' }}>
+                          <span>{TRAITS[def.origin].icon} {TRAITS[def.origin].name}</span>
+                          <span>{TRAITS[def.unitClass].icon} {TRAITS[def.unitClass].name}</span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Match End Summary */}
         {game.phase === 'finished' && game.results && (

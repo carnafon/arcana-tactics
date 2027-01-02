@@ -9,5 +9,6 @@ google.txt
 Thumbs.db
 blender_scripts/__pycache__/
 blender_scripts/.pydeps/
+blender_scripts/.ai_env/
 blender_scripts/textures/
 *.blend1
